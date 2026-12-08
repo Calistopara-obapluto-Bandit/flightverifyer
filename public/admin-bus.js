@@ -176,7 +176,8 @@
 
   function renderPanel() {
     if (!state.data) return;
-    if (state.tab === 'companies') renderCompanies();
+    if (state.tab === 'passengers') renderPassengers();
+    else if (state.tab === 'companies') renderCompanies();
     else if (state.tab === 'buses') renderBuses();
     else if (state.tab === 'routes') renderRoutes();
     else if (state.tab === 'stops') renderStops();
@@ -369,6 +370,201 @@
       ${table(['Journey', 'Bus', 'Route', 'Schedule (local)', 'Progress', 'Visibility', 'Actions'], rows, 'No journeys published yet.')}
       <p class="bus-admin-foot"><span>${state.data.stats.activeJourneys} in transit · ${state.data.stats.upcomingJourneys} upcoming · ${state.data.stats.delayedJourneys} delayed</span><span>Public positions follow these timetables</span></p>`;
     bindJourneyTimes();
+  }
+
+  async function renderPassengers() {
+    els.panel.innerHTML = '<p class="bus-admin-placeholder">Loading passenger bookings…</p>';
+    let bookings = [];
+    try {
+      const payload = await api('/api/admin/bus/bookings');
+      bookings = payload.bookings || [];
+    } catch (error) {
+      els.panel.innerHTML = `<p class="bus-admin-placeholder">${esc(error.message)}</p>`;
+      return;
+    }
+    const query = state.filter.trim().toLowerCase();
+    const filtered = bookings.filter((booking) => {
+      if (!query) return true;
+      const haystack = `${booking.reference} ${booking.passengerName} ${booking.seat} ${booking.journeyCode}`.toLowerCase();
+      return haystack.includes(query);
+    });
+    const rowHtml = filtered.map((booking) => {
+      const journey = booking.journey;
+      const paymentTone = booking.paymentStatus === 'paid' ? 'teal' : booking.paymentStatus === 'partial' ? 'amber' : 'muted';
+      const boardingTone = booking.boardingStatus === 'boarded' ? 'teal' : 'signal';
+      return `<tr data-search="${esc(`${booking.reference} ${booking.passengerName} ${booking.seat}`.toLowerCase())}">
+        <td><b class="cell-strong mono">${esc(booking.reference)}</b><small>${esc(booking.passengerName)}</small></td>
+        <td>${esc(journey ? `${journey.origin} → ${journey.destination}` : booking.journeyCode)}<small>${esc(journey ? localLabel(journey.departureAt, 'Europe/London') : '')}</small></td>
+        <td class="mono">${esc(booking.seat || '—')}</td>
+        <td><span class="bus-pill" data-tone="${paymentTone}">${esc(booking.paymentStatus)}</span><small>${esc(booking.currency || 'USD')} ${Number(booking.amountPaid || 0).toFixed(2)} / ${Number(booking.ticketPrice || 0).toFixed(2)}</small></td>
+        <td><span class="bus-pill" data-tone="${boardingTone}">${esc(booking.boardingStatus === 'boarded' ? 'Boarded' : 'Not boarded')}</span></td>
+        <td><div class="row-actions">
+          <button type="button" class="mini-button" data-passenger-action="payment" data-id="${esc(booking.id)}">Payment</button>
+          <button type="button" class="mini-button" data-passenger-action="view" data-id="${esc(booking.id)}" data-token="${esc(booking.qrToken)}">View pass</button>
+          <button type="button" class="mini-button" data-passenger-action="board" data-id="${esc(booking.id)}"${booking.paymentStatus !== 'paid' || booking.boardingStatus === 'boarded' ? ' disabled' : ''}>Mark as Boarded</button>
+          <button type="button" class="mini-button" data-passenger-action="correct" data-id="${esc(booking.id)}"${booking.boardingStatus !== 'boarded' ? ' disabled' : ''}>Correct</button>
+          <button type="button" class="mini-button danger" data-passenger-action="cancel" data-id="${esc(booking.id)}">Cancel</button>
+        </div></td>
+      </tr>`;
+    });
+    const journeyOptions = (state.data?.journeys || []).map((journey) =>
+      `<option value="${esc(journey.id)}">${esc(journey.code)} · ${esc(journey.origin)} → ${esc(journey.destination)}</option>`).join('');
+    els.panel.innerHTML = `
+      <form id="booking-payment-form" class="bus-editor" style="margin-bottom:16px">
+        <div class="editor-head"><h3 class="records-title" style="font-size:1.05rem">New booking and payment</h3></div>
+        <div class="editor-grid">
+          <label>Journey<select name="journeyId" required>${journeyOptions}</select></label>
+          <label>Passenger name<input name="passengerName" required></label>
+          <label>Phone<input name="passengerPhone"></label>
+          <label>Email<input name="passengerEmail" type="email"></label>
+          <label>Seat<input name="seat"></label>
+          <label>Ticket price<input name="ticketPrice" type="number" step="0.01" min="0" required></label>
+          <label>Currency<input name="currency" value="USD" maxlength="3"></label>
+          <label>Payment method<select name="paymentMethod"><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option><option value="other">Other</option></select></label>
+          <label>Amount received<input name="amountPaid" type="number" step="0.01" min="0" value="0"></label>
+          <label>Payment status<select name="paymentStatus"><option value="pending">Pending</option><option value="paid">Paid</option><option value="partial">Partially paid</option><option value="failed">Failed</option><option value="refunded">Refunded</option></select></label>
+          <label>Transaction reference<input name="transactionRef"></label>
+          <label>Notes<input name="notes"></label>
+        </div>
+        <div class="editor-actions">
+          <button type="submit" class="primary-button">Create booking and save payment</button>
+        </div>
+      </form>
+      ${toolbar('', 'Search passengers', 'Name, booking reference, seat…')}
+      ${table(['Passenger / reference', 'Journey', 'Seat', 'Payment', 'Boarding', 'Actions'], rowHtml, 'No passenger bookings yet.')}
+      <dialog id="payment-dialog" class="bus-dialog">
+        <form id="payment-edit-form" class="bus-editor">
+          <div class="editor-head"><h3 class="records-title" style="font-size:1.05rem">Edit payment</h3></div>
+          <input type="hidden" name="bookingId">
+          <div class="editor-grid">
+            <label>Ticket price<input name="ticketPrice" type="number" step="0.01" min="0" required></label>
+            <label>Amount received<input name="amountPaid" type="number" step="0.01" min="0" required></label>
+            <label>Payment method<select name="paymentMethod"><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option><option value="other">Other</option></select></label>
+            <label>Payment status<select name="paymentStatus"><option value="pending">Pending</option><option value="paid">Paid</option><option value="partial">Partially paid</option><option value="failed">Failed</option><option value="refunded">Refunded</option></select></label>
+            <label>Transaction reference<input name="transactionRef"></label>
+            <label>Correction note<input name="note"></label>
+          </div>
+          <div class="editor-actions">
+            <button type="submit" class="primary-button">Save payment</button>
+            <button type="button" id="payment-cancel" class="mini-button">Cancel</button>
+          </div>
+        </form>
+      </dialog>
+      <p class="bus-admin-foot"><span>${filtered.length} of ${bookings.length} bookings</span><span>Revenue is calculated from confirmed payments</span></p>`;
+    const bookingForm = els.panel.querySelector('#booking-payment-form');
+    if (bookingForm) {
+      bookingForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const data = new FormData(bookingForm);
+        try {
+          const created = await api('/api/admin/bus/bookings', {
+            method: 'POST',
+            body: JSON.stringify({
+              journeyId: data.get('journeyId'),
+              passengerName: data.get('passengerName'),
+              passengerPhone: data.get('passengerPhone'),
+              passengerEmail: data.get('passengerEmail'),
+              seat: data.get('seat'),
+              ticketPrice: Number(data.get('ticketPrice')),
+              currency: data.get('currency'),
+              notes: data.get('notes')
+            })
+          });
+          await api(`/api/admin/bus/bookings/${encodeURIComponent(created.booking.id)}/payment`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              ticketPrice: Number(data.get('ticketPrice')),
+              amountPaid: Number(data.get('amountPaid') || 0),
+              paymentMethod: data.get('paymentMethod'),
+              paymentStatus: data.get('paymentStatus'),
+              transactionRef: data.get('transactionRef'),
+              note: 'Manual payment entry'
+            })
+          });
+          bookingForm.reset();
+          bookingForm.querySelector('[name="currency"]').value = 'USD';
+          bookingForm.querySelector('[name="amountPaid"]').value = '0';
+          await renderPassengers();
+          setStatus('Booking and payment saved.', 'ok');
+        } catch (error) {
+          setStatus(error.message, 'error');
+        }
+      });
+    }
+
+    const paymentDialog = els.panel.querySelector('#payment-dialog');
+    const paymentForm = els.panel.querySelector('#payment-edit-form');
+    const paymentCancel = els.panel.querySelector('#payment-cancel');
+    if (paymentCancel && paymentDialog) {
+      paymentCancel.addEventListener('click', () => paymentDialog.close());
+    }
+    if (paymentForm && paymentDialog) {
+      paymentForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const data = new FormData(paymentForm);
+        const id = data.get('bookingId');
+        try {
+          await api(`/api/admin/bus/bookings/${encodeURIComponent(id)}/payment`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              ticketPrice: Number(data.get('ticketPrice')),
+              amountPaid: Number(data.get('amountPaid')),
+              paymentMethod: data.get('paymentMethod'),
+              paymentStatus: data.get('paymentStatus'),
+              transactionRef: data.get('transactionRef'),
+              note: data.get('note')
+            })
+          });
+          paymentDialog.close();
+          await renderPassengers();
+          setStatus('Payment updated.', 'ok');
+        } catch (error) {
+          setStatus(error.message, 'error');
+        }
+      });
+    }
+
+    // bind actions
+    els.panel.querySelectorAll('[data-passenger-action]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const id = button.dataset.id;
+        const action = button.dataset.passengerAction;
+        try {
+          if (action === 'payment') {
+            const booking = bookings.find((item) => item.id === id);
+            if (!booking || !paymentForm || !paymentDialog) { setStatus('Missing booking or form', 'error'); return; }
+            paymentForm.querySelector('[name="bookingId"]').value = booking.id;
+            paymentForm.querySelector('[name="ticketPrice"]').value = booking.ticketPrice || 0;
+            paymentForm.querySelector('[name="amountPaid"]').value = booking.amountPaid || 0;
+            paymentForm.querySelector('[name="paymentMethod"]').value = booking.paymentMethod || 'cash';
+            paymentForm.querySelector('[name="paymentStatus"]').value = booking.paymentStatus || 'pending';
+            paymentForm.querySelector('[name="transactionRef"]').value = booking.transactionRef || '';
+            paymentForm.querySelector('[name="note"]').value = '';
+            if (typeof paymentDialog.showModal === 'function') paymentDialog.showModal();
+            else paymentDialog.setAttribute('open', 'open');
+            return;
+          } else if (action === 'board') {
+            await api(`/api/admin/bus/bookings/${encodeURIComponent(id)}/board`, { method: 'POST', body: JSON.stringify({}) });
+          } else if (action === 'correct') {
+            const reason = window.prompt('Reason for correcting this boarding record:');
+            if (!reason) return;
+            await api(`/api/admin/bus/bookings/${encodeURIComponent(id)}/correct-boarding`, { method: 'POST', body: JSON.stringify({ reason }) });
+          } else if (action === 'cancel') {
+            const reason = window.prompt('Reason for cancelling this booking:');
+            if (!reason) return;
+            await api(`/api/admin/bus/bookings/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) });
+          } else if (action === 'view') {
+            const token = button.dataset.token;
+            const booking = bookings.find((item) => item.id === id);
+            const url = `/bus-boarding.html?ref=${encodeURIComponent(booking.reference)}&token=${encodeURIComponent(token)}`;
+            window.open(url, '_blank', 'noopener');
+          }
+          await renderPassengers();
+        } catch (error) {
+          setStatus(error.message, 'error');
+        }
+      });
+    });
   }
 
   function renderActivity() {

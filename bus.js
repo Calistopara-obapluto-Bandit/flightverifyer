@@ -151,12 +151,12 @@ function createJsonStore(file) {
       const content = await fs.readFile(file, 'utf8');
       const parsed = JSON.parse(content);
       return {
-        companies: [], buses: [], routes: [], stops: [], journeys: [], audit: [],
+        companies: [], buses: [], routes: [], stops: [], journeys: [], bookings: [], audit: [],
         ...parsed
       };
     } catch (error) {
       if (error.code === 'ENOENT') {
-        return { companies: [], buses: [], routes: [], stops: [], journeys: [], audit: [] };
+        return { companies: [], buses: [], routes: [], stops: [], journeys: [], bookings: [], audit: [] };
       }
       throw error;
     }
@@ -867,7 +867,7 @@ function isLegacyNigerianNetwork(companies, stops, routes) {
 
 function createBusService({ pool, dataDirectory }) {
   const store = pool ? createPostgresStore(pool) : createJsonStore(path.join(dataDirectory, 'bus.json'));
-  const collections = ['companies', 'buses', 'routes', 'stops', 'journeys', 'audit'];
+  const collections = ['companies', 'buses', 'routes', 'stops', 'journeys', 'bookings', 'audit'];
   let ready = false;
 
   async function init() {
@@ -924,11 +924,11 @@ function createBusService({ pool, dataDirectory }) {
   }
 
   async function all() {
-    const [companies, buses, routes, stops, journeys] = await Promise.all([
+    const [companies, buses, routes, stops, journeys, bookings] = await Promise.all([
       store.list('companies'), store.list('buses'), store.list('routes'),
-      store.list('stops'), store.list('journeys')
+      store.list('stops'), store.list('journeys'), store.list('bookings')
     ]);
-    return { companies, buses, routes, stops, journeys };
+    return { companies, buses, routes, stops, journeys, bookings };
   }
 
   function context(library) {
@@ -1677,6 +1677,470 @@ function createBusService({ pool, dataDirectory }) {
     await audit('journey.visibility', 'journey', journey.id, `${journey.code} ${visible ? 'published to' : 'hidden from'} the public tracker`);
     return updated;
   }
+  /* ----------------------- passenger bookings ----------------------- */
+
+  const PAYMENT_STATUSES = ['pending', 'paid', 'partial', 'failed', 'refunded'];
+
+  async function findBookingRecord(referenceOrId) {
+    const bookings = await store.list('bookings');
+    const needle = String(referenceOrId || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return bookings.find((booking) => {
+      if (booking.id === referenceOrId) return true;
+      const ref = String(booking.reference || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const token = String(booking.qrToken || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      return (needle && (ref === needle || token === needle));
+    }) || null;
+  }
+
+  function roundMoney(value) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : 0;
+  }
+
+  async function uniqueBookingReference() {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const code = `BK-${Array.from({length:6},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[crypto.randomInt(32)]).join('')}`;
+      const bookings = await store.list('bookings');
+      if (!bookings.some((booking) => String(booking.reference || '').toUpperCase() === code)) return code;
+    }
+    throw new Error('Could not allocate a unique booking reference.');
+  }
+
+  async function journeyForBooking(journeyId) {
+    const journey = await findOne('journeys', text(journeyId, 40));
+    if (!journey) {
+      const error = new Error('That journey could not be found.');
+      error.status = 404;
+      throw error;
+    }
+    return journey;
+  }
+
+  async function createBooking(input, actor = 'admin') {
+    const journey = await journeyForBooking(input?.journeyId);
+    const passengerName = text(input?.passengerName, 80);
+    if (passengerName.length < 2) {
+      const error = new Error('Enter the passenger name.');
+      error.status = 400;
+      throw error;
+    }
+    const seat = upper(input?.seat, 6);
+    if (seat) {
+      const bookings = await store.list('bookings');
+      const duplicate = bookings.some((booking) =>
+        booking.journeyId === journey.id
+        && booking.cancelled !== true
+        && upper(booking.seat, 6) === seat
+      );
+      if (duplicate) {
+        const error = new Error(`Seat ${seat} is already booked on this journey.`);
+        error.status = 409;
+        throw error;
+      }
+    }
+    const ticketPrice = roundMoney(input?.ticketPrice);
+    if (ticketPrice < 0) {
+      const error = new Error('Ticket price cannot be negative.');
+      error.status = 400;
+      throw error;
+    }
+    const now = new Date().toISOString();
+    const reference = await uniqueBookingReference();
+    const qrToken = crypto.randomBytes(24).toString('hex');
+    const record = {
+      id: newId('bkg'),
+      reference,
+      qrToken,
+      journeyId: journey.id,
+      journeyCode: journey.code,
+      passengerName,
+      passengerPhone: text(input?.passengerPhone, 32),
+      passengerEmail: text(input?.passengerEmail, 120).toLowerCase(),
+      seat: seat || '',
+      ticketPrice,
+      currency: upper(input?.currency, 3) || 'USD',
+      amountPaid: 0,
+      refundedAmount: 0,
+      paymentMethod: text(input?.paymentMethod, 40) || 'cash',
+      transactionRef: text(input?.transactionRef, 80),
+      paymentStatus: 'pending',
+      paymentHistory: [{
+        at: now,
+        actor: text(actor, 80) || 'admin',
+        action: 'booking.created',
+        ticketPrice,
+        amountPaid: 0,
+        paymentStatus: 'pending',
+        note: text(input?.note, 200)
+      }],
+      boardingStatus: 'not_boarded',
+      boardingAudit: [],
+      boardedAt: null,
+      boardedBy: null,
+      cancelled: false,
+      cancelReason: '',
+      notes: text(input?.notes, 200),
+      createdAt: now,
+      updatedAt: now,
+      createdBy: text(actor, 80) || 'admin'
+    };
+    if (record.passengerPhone) {
+      const phone = normalizePhone(record.passengerPhone);
+      if (!phone.valid) {
+        const error = new Error('Enter a valid US (+1) or UK (+44) phone number.');
+        error.status = 400;
+        throw error;
+      }
+      record.passengerPhone = phone.formatted;
+    }
+    await store.put('bookings', record);
+    await audit('booking.create', 'booking', record.id, `Created booking ${record.reference} for ${journey.code} · ${passengerName}`);
+    return record;
+  }
+
+  async function updateBookingPayment(id, input, actor = 'admin') {
+    const booking = await findBookingRecord(id);
+    if (!booking) {
+      const error = new Error('That booking could not be found.');
+      error.status = 404;
+      throw error;
+    }
+    if (booking.cancelled) {
+      const error = new Error('Cancelled bookings cannot be paid.');
+      error.status = 409;
+      throw error;
+    }
+    const now = new Date().toISOString();
+    const ticketPrice = input?.ticketPrice !== undefined
+      ? roundMoney(input.ticketPrice)
+      : booking.ticketPrice;
+    if (ticketPrice < 0) {
+      const error = new Error('Ticket price cannot be negative.');
+      error.status = 400;
+      throw error;
+    }
+    const amountPaid = input?.amountPaid !== undefined
+      ? roundMoney(input.amountPaid)
+      : booking.amountPaid;
+    if (amountPaid < 0) {
+      const error = new Error('Amount paid cannot be negative.');
+      error.status = 400;
+      throw error;
+    }
+    const paymentMethod = input?.paymentMethod !== undefined
+      ? text(input.paymentMethod, 40)
+      : booking.paymentMethod;
+    const transactionRef = input?.transactionRef !== undefined
+      ? text(input.transactionRef, 80)
+      : booking.transactionRef;
+    const paymentStatus = input?.paymentStatus !== undefined
+      ? text(input.paymentStatus, 20).toLowerCase()
+      : booking.paymentStatus;
+    if (!PAYMENT_STATUSES.includes(paymentStatus)) {
+      const error = new Error('Choose a valid payment status: pending, paid, partial, failed or refunded.');
+      error.status = 400;
+      throw error;
+    }
+    const refundedAmount = input?.refundedAmount !== undefined
+      ? roundMoney(input.refundedAmount)
+      : booking.refundedAmount;
+    const note = text(input?.note, 200);
+    const updated = {
+      ...booking,
+      ticketPrice,
+      amountPaid,
+      paymentMethod: paymentMethod || booking.paymentMethod,
+      transactionRef,
+      paymentStatus,
+      refundedAmount,
+      updatedAt: now,
+      updatedBy: text(actor, 80) || 'admin'
+    };
+    updated.paymentHistory = [...(booking.paymentHistory || []), {
+      at: now,
+      actor: text(actor, 80) || 'admin',
+      action: 'payment.update',
+      ticketPrice,
+      amountPaid,
+      paymentMethod: updated.paymentMethod,
+      transactionRef,
+      paymentStatus,
+      refundedAmount,
+      note
+    }];
+    if (paymentStatus === 'refunded' || paymentStatus === 'failed') {
+      updated.boardingStatus = 'not_boarded';
+      updated.boardedAt = null;
+      updated.boardedBy = null;
+    }
+    await store.put('bookings', updated);
+    await audit('booking.payment', 'booking', updated.id, `Payment ${paymentStatus} · ${updated.reference} · paid ${amountPaid} of ${ticketPrice}`);
+    return updated;
+  }
+
+  async function markBookingBoarded(id, actor = 'admin') {
+    const booking = await findBookingRecord(id);
+    if (!booking) {
+      const error = new Error('That booking could not be found.');
+      error.status = 404;
+      throw error;
+    }
+    if (booking.cancelled) {
+      const error = new Error('Cancelled tickets cannot be boarded.');
+      error.status = 409;
+      throw error;
+    }
+    if (booking.paymentStatus !== 'paid') {
+      const error = new Error('A valid boarding pass is issued only after payment is confirmed as paid.');
+      error.status = 409;
+      throw error;
+    }
+    if (booking.boardingStatus === 'boarded') {
+      const error = new Error('This passenger has already been boarded.');
+      error.status = 409;
+      throw error;
+    }
+    const now = new Date().toISOString();
+    const updated = {
+      ...booking,
+      boardingStatus: 'boarded',
+      boardedAt: now,
+      boardedBy: text(actor, 80) || 'admin',
+      updatedAt: now,
+      boardingAudit: [...(booking.boardingAudit || []), {
+        at: now,
+        actor: text(actor, 80) || 'admin',
+        action: 'boarding.confirmed',
+        reason: ''
+      }]
+    };
+    await store.put('bookings', updated);
+    await audit('booking.board', 'booking', updated.id, `Boarded ${updated.reference} · ${updated.passengerName}`);
+    return updated;
+  }
+
+  async function correctBookingBoarding(id, input, actor = 'admin') {
+    const booking = await findBookingRecord(id);
+    if (!booking) {
+      const error = new Error('That booking could not be found.');
+      error.status = 404;
+      throw error;
+    }
+    if (booking.boardingStatus !== 'boarded') {
+      const error = new Error('Only a boarded passenger can have their boarding corrected.');
+      error.status = 409;
+      throw error;
+    }
+    const reason = text(input?.reason, 200);
+    if (reason.length < 3) {
+      const error = new Error('Enter the reason for correcting this boarding record.');
+      error.status = 400;
+      throw error;
+    }
+    const now = new Date().toISOString();
+    const updated = {
+      ...booking,
+      boardingStatus: 'not_boarded',
+      boardedAt: null,
+      boardedBy: null,
+      updatedAt: now,
+      boardingAudit: [...(booking.boardingAudit || []), {
+        at: now,
+        actor: text(actor, 80) || 'admin',
+        action: 'boarding.corrected',
+        reason
+      }]
+    };
+    await store.put('bookings', updated);
+    await audit('booking.board.correct', 'booking', updated.id, `Corrected boarding for ${updated.reference} · ${reason}`);
+    return updated;
+  }
+
+  async function cancelBooking(id, reason, actor = 'admin') {
+    const booking = await findBookingRecord(id);
+    if (!booking) {
+      const error = new Error('That booking could not be found.');
+      error.status = 404;
+      throw error;
+    }
+    const now = new Date().toISOString();
+    const updated = {
+      ...booking,
+      cancelled: true,
+      cancelReason: text(reason, 200),
+      boardingStatus: 'not_boarded',
+      boardedAt: null,
+      boardedBy: null,
+      paymentStatus: booking.paymentStatus === 'paid' ? 'refunded' : booking.paymentStatus,
+      refundedAmount: booking.paymentStatus === 'paid' ? booking.amountPaid : booking.refundedAmount,
+      updatedAt: now,
+      updatedBy: text(actor, 80) || 'admin',
+      paymentHistory: [...(booking.paymentHistory || []), {
+        at: now,
+        actor: text(actor, 80) || 'admin',
+        action: 'booking.cancelled',
+        note: text(reason, 200)
+      }]
+    };
+    await store.put('bookings', updated);
+    await audit('booking.cancel', 'booking', updated.id, `Cancelled ${updated.reference} · ${text(reason, 120)}`);
+    return updated;
+  }
+
+  async function listBookings(filters = {}) {
+    const bookings = await store.list('bookings');
+    const journeyId = text(filters.journeyId, 40);
+    const status = text(filters.status, 20).toLowerCase();
+    const query = text(filters.q, 100).toLowerCase();
+    const journeyMap = new Map((await store.list('journeys')).map((journey) => [journey.id, journey]));
+    const result = bookings.filter((booking) => {
+      if (journeyId && booking.journeyId !== journeyId) return false;
+      if (status && booking.paymentStatus !== status && booking.boardingStatus !== status) return false;
+      if (query) {
+        const haystack = `${booking.reference} ${booking.passengerName} ${booking.seat} ${booking.journeyCode}`.toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    }).map((booking) => {
+      const journey = journeyMap.get(booking.journeyId) || null;
+      return {
+        ...booking,
+        journey: journey ? { id: journey.id, code: journey.code, origin: journey.origin, destination: journey.destination, departureAt: journey.departureAt, arrivalAt: journey.arrivalAt } : null
+      };
+    });
+    result.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+    return result;
+  }
+
+  async function getBooking(idOrReference) {
+    const booking = await findBookingRecord(idOrReference);
+    if (!booking) {
+      const error = new Error('That booking could not be found.');
+      error.status = 404;
+      throw error;
+    }
+    const journey = await findOne('journeys', booking.journeyId);
+    const company = journey ? await findOne('companies', journey.companyId) : null;
+    const bus = journey ? await findOne('buses', journey.busId) : null;
+    const route = journey ? await findOne('routes', journey.routeId) : null;
+    const stops = route ? await store.list('stops') : [];
+    const firstStop = route ? stops.find((stop) => stop.id === (route.stopIds || [])[0]) : null;
+    return {
+      ...booking,
+      journey: journey ? {
+        id: journey.id,
+        code: journey.code,
+        origin: journey.origin,
+        destination: journey.destination,
+        departureAt: journey.departureAt,
+        arrivalAt: journey.arrivalAt,
+        timezone: timeZoneFor(route, journey)
+      } : null,
+      company: company ? { id: company.id, name: company.name, code: company.code, logo: company.logo || '' } : null,
+      bus: bus ? { id: bus.id, code: bus.code, registration: bus.registration, type: bus.type, capacity: bus.capacity } : null,
+      boardingTerminal: firstStop?.name || journey?.origin || ''
+    };
+  }
+
+  async function getBookingPass(reference, token) {
+    const booking = await findBookingRecord(reference);
+    if (!booking || !token || booking.qrToken !== token) {
+      const error = new Error('That boarding pass could not be verified.');
+      error.status = 404;
+      throw error;
+    }
+    if (booking.cancelled) {
+      const error = new Error('This ticket has been cancelled.');
+      error.status = 410;
+      throw error;
+    }
+    if (booking.paymentStatus !== 'paid') {
+      const error = new Error('A boarding pass is issued only after payment is confirmed.');
+      error.status = 403;
+      throw error;
+    }
+    return getBooking(booking.id);
+  }
+
+  async function verifyBooking(reference, token) {
+    const booking = await findBookingRecord(reference);
+    if (!booking || !token || booking.qrToken !== token) {
+      return { valid: false, reason: 'invalid' };
+    }
+    if (booking.cancelled || booking.paymentStatus === 'refunded' || booking.paymentStatus === 'failed') {
+      return { valid: false, reason: 'cancelled' };
+    }
+    if (booking.paymentStatus !== 'paid') {
+      return { valid: false, reason: 'unpaid' };
+    }
+    const journey = await findOne('journeys', booking.journeyId);
+    return {
+      valid: true,
+      reference: booking.reference,
+      boardingStatus: booking.boardingStatus,
+      paymentStatus: booking.paymentStatus,
+      journey: journey ? { code: journey.code, origin: journey.origin, destination: journey.destination, status: journey.status } : null
+    };
+  }
+
+  async function publicBookingStatus(reference) {
+    const booking = await findBookingRecord(reference);
+    if (!booking || booking.cancelled || booking.paymentStatus === 'refunded' || booking.paymentStatus === 'failed') {
+      return { status: 'invalid', label: 'Invalid or Cancelled Ticket', route: null, journeyStatus: null };
+    }
+    const journey = await findOne('journeys', booking.journeyId);
+    let journeyStatus = null;
+    let route = null;
+    if (journey) {
+      const library = await all();
+      const maps = context(library);
+      const state = stateFor(journey, library, maps);
+      journeyStatus = state.statusLabel;
+      route = `${journey.origin} → ${journey.destination}`;
+    }
+    const boarded = booking.boardingStatus === 'boarded';
+    return {
+      status: boarded ? 'boarded' : 'not_boarded',
+      label: boarded ? 'Boarded' : 'Not Yet Boarded',
+      route,
+      journeyStatus
+    };
+  }
+
+  async function bookingSummary(journeyId) {
+    const bookings = (await store.list('bookings')).filter((booking) => booking.journeyId === journeyId && booking.cancelled !== true);
+    const boarded = bookings.filter((booking) => booking.boardingStatus === 'boarded').length;
+    const revenueCollected = roundMoney(bookings.reduce((sum, booking) => {
+      if (booking.paymentStatus === 'paid' || booking.paymentStatus === 'partial') return sum + (Number(booking.amountPaid) || 0);
+      return sum;
+    }, 0));
+    const outstandingBalance = roundMoney(bookings.reduce((sum, booking) => {
+      if (booking.paymentStatus === 'refunded') return sum;
+      return sum + Math.max(0, (Number(booking.ticketPrice) || 0) - (Number(booking.amountPaid) || 0));
+    }, 0));
+    const refundedAmount = roundMoney(bookings.reduce((sum, booking) => {
+      if (booking.paymentStatus === 'refunded') return sum + (Number(booking.refundedAmount || booking.amountPaid) || 0);
+      return sum;
+    }, 0));
+    return {
+      journeyId,
+      totalPassengers: bookings.length,
+      boarded,
+      notBoarded: bookings.length - boarded,
+      revenueCollected,
+      outstandingBalance,
+      refundedAmount
+    };
+  }
+
+  async function allBookingSummaries() {
+    const journeys = await store.list('journeys');
+    const summaries = {};
+    for (const journey of journeys) {
+      summaries[journey.id] = await bookingSummary(journey.id);
+    }
+    return summaries;
+  }
 
   return {
     init,
@@ -1701,6 +2165,18 @@ function createBusService({ pool, dataDirectory }) {
     setJourneyStatus,
     toggleJourneyVisibility,
     audit,
+    createBooking,
+    updateBookingPayment,
+    markBookingBoarded,
+    correctBookingBoarding,
+    cancelBooking,
+    listBookings,
+    getBooking,
+    getBookingPass,
+    verifyBooking,
+    publicBookingStatus,
+    bookingSummary,
+    allBookingSummaries,
     computeState: (journey, library, now) => {
       const maps = context(library);
       return stateFor(journey, library, maps, now);
@@ -1849,6 +2325,59 @@ function installBusRoutes(app, service, { requireAdmin, asyncRoute, jsonLimit = 
   app.delete('/api/admin/bus/journeys/:id', gate, asyncRoute(async (req, res) => {
     await service.deleteJourney(String(req.params.id));
     res.json({ deleted: String(req.params.id) });
+  }));
+
+  // Passenger bookings, payments and boarding
+  app.get('/api/admin/bus/bookings', gate, asyncRoute(async (req, res) => {
+    res.json({ bookings: await service.listBookings(req.query || {}) });
+  }));
+
+  app.post('/api/admin/bus/bookings', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.status(201).json({ booking: await service.createBooking(req.body || {}, req.admin?.email) });
+  }));
+
+  app.get('/api/admin/bus/bookings/:id', gate, asyncRoute(async (req, res) => {
+    res.json({ booking: await service.getBooking(String(req.params.id)) });
+  }));
+
+  app.patch('/api/admin/bus/bookings/:id/payment', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ booking: await service.updateBookingPayment(String(req.params.id), req.body || {}, req.admin?.email) });
+  }));
+
+  app.post('/api/admin/bus/bookings/:id/board', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ booking: await service.markBookingBoarded(String(req.params.id), req.admin?.email) });
+  }));
+
+  app.post('/api/admin/bus/bookings/:id/correct-boarding', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ booking: await service.correctBookingBoarding(String(req.params.id), req.body || {}, req.admin?.email) });
+  }));
+
+  app.post('/api/admin/bus/bookings/:id/cancel', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ booking: await service.cancelBooking(String(req.params.id), req.body?.reason, req.admin?.email) });
+  }));
+
+  app.get('/api/admin/bus/journeys/:id/boarding-summary', gate, asyncRoute(async (req, res) => {
+    res.json({ summary: await service.bookingSummary(String(req.params.id)) });
+  }));
+
+  app.get('/api/admin/bus/boarding-summaries', gate, asyncRoute(async (req, res) => {
+    res.json({ summaries: await service.allBookingSummaries() });
+  }));
+
+  // Public boarding status and boarding pass
+  const bookingLimiter = rateLimit({ windowMs: 60_000, max: 30 });
+  app.get('/api/bus/boarding-status/:ref', bookingLimiter, requireBusReady, noStore, asyncRoute(async (req, res) => {
+    res.json(await service.publicBookingStatus(String(req.params.ref)));
+  }));
+
+  app.get('/api/bus/bookings/:ref/pass', bookingLimiter, requireBusReady, noStore, asyncRoute(async (req, res) => {
+    const token = String(req.query?.token || '');
+    res.json({ booking: await service.getBookingPass(String(req.params.ref), token) });
+  }));
+
+  app.get('/api/bus/bookings/:ref/verify', bookingLimiter, requireBusReady, noStore, asyncRoute(async (req, res) => {
+    const token = String(req.query?.token || '');
+    res.json(await service.verifyBooking(String(req.params.ref), token));
   }));
 
   void json;

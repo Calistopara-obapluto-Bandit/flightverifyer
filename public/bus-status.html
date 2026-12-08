@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Boarding Status Check</title>
+  <link rel="stylesheet" href="/bus.css">
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #f3f4f6; }
+    .status-shell { max-width: 520px; margin: 40px auto; padding: 0 16px; }
+    .status-card { background: #fff; border: 1px solid #d1d5db; border-radius: 16px; padding: 24px; }
+    .status-result { margin-top: 16px; padding: 16px; border-radius: 12px; background: #f9fafb; }
+    .status-label { font-size: 20px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="status-shell">
+    <div class="status-card">
+      <h1>Boarding Status Check</h1>
+      <p>Enter your boarding pass reference to check its status.</p>
+      <form id="status-form">
+        <input id="ref" type="text" placeholder="BK-XXXXXX" required style="width:100%;padding:10px;border:1px solid #d1d5db;border-radius:8px;">
+        <button type="submit" style="margin-top:10px;padding:10px 16px;">Check status</button>
+      </form>
+      <div id="result" class="status-result" hidden></div>
+    </div>
+  </div>
+  <script src="/bus-status.js"></script>
+</body>
+</html>
