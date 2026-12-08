@@ -178,7 +178,13 @@ function createJsonStore(file) {
     return run;
   };
 
+  async function clear(collection) {
+    return serial((state) => {
+      state[collection] = [];
+    });
+  }
   return {
+    async clear(collection) { return clear(collection); },
     async list(collection) {
       const state = await read();
       return (state[collection] || []).slice();
@@ -207,6 +213,9 @@ function createJsonStore(file) {
 
 function createPostgresStore(pool) {
   return {
+    async clear(collection) {
+      await pool.query('DELETE FROM bus_records WHERE collection = $1', [collection]);
+    },
     async list(collection) {
       const { rows } = await pool.query(
         'SELECT payload FROM bus_records WHERE collection = $1 ORDER BY created_at ASC',
@@ -830,6 +839,32 @@ function buildStopTimes(route, departureAt, arrivalAt, orderedStops) {
 /* Service                                                             */
 /* ------------------------------------------------------------------ */
 
+const LEGACY_NIGERIAN_COMPANY_CODES = new Set(['GIG', 'CHS', 'ABC']);
+const NIGERIAN_NETWORK_MARKERS = [
+  'lagos', 'abuja', 'ibadan', 'onitsha', 'enugu', 'benin city', 'kaduna',
+  'ilorin', 'lokoja', 'suleja', 'sagamu', 'ojota', 'utako', 'asaba',
+  'kano', 'port harcourt', 'nigeria'
+];
+
+function isLegacyNigerianNetwork(companies, stops, routes) {
+  if ((companies || []).some((company) => LEGACY_NIGERIAN_COMPANY_CODES.has(String(company && company.code || '').toUpperCase()))) {
+    return true;
+  }
+  if ((stops || []).some((stop) => {
+    const haystack = `${stop && stop.name || ''} ${stop && stop.city || ''} ${stop && stop.address || ''}`.toLowerCase();
+    return NIGERIAN_NETWORK_MARKERS.some((marker) => haystack.includes(marker));
+  })) {
+    return true;
+  }
+  if ((routes || []).some((route) => {
+    const haystack = `${route && route.name || ''} ${route && route.origin || ''} ${route && route.destination || ''}`.toLowerCase();
+    return NIGERIAN_NETWORK_MARKERS.some((marker) => haystack.includes(marker));
+  })) {
+    return true;
+  }
+  return false;
+}
+
 function createBusService({ pool, dataDirectory }) {
   const store = pool ? createPostgresStore(pool) : createJsonStore(path.join(dataDirectory, 'bus.json'));
   const collections = ['companies', 'buses', 'routes', 'stops', 'journeys', 'audit'];
@@ -851,6 +886,8 @@ function createBusService({ pool, dataDirectory }) {
       await fs.mkdir(dataDirectory, { recursive: true });
     }
     const existing = await store.list('companies');
+    const existingStops = await store.list('stops');
+    const existingRoutes = await store.list('routes');
     if (!existing.length) {
       const seed = seedLibrary();
       for (const collection of collections.slice(0, 5)) {
@@ -866,6 +903,22 @@ function createBusService({ pool, dataDirectory }) {
         at: new Date().toISOString()
       });
       console.log('[bus] seeded operator network, routes and journeys');
+    } else if (isLegacyNigerianNetwork(existing, existingStops, existingRoutes)) {
+      const seed = seedLibrary();
+      for (const collection of collections.slice(0, 5)) {
+        await store.clear(collection);
+        for (const record of seed[collection]) await store.put(collection, record);
+      }
+      await store.put('audit', {
+        id: newId('aud'),
+        action: 'migrate',
+        entity: 'network',
+        entityId: 'legacy-nigerian-to-us-uk',
+        summary: 'Replaced legacy Nigerian demonstration bus network with US/UK network. Bookings, shipments and other customer records preserved.',
+        actor: 'system',
+        at: new Date().toISOString()
+      });
+      console.log('[bus] migrated legacy Nigerian network to US/UK network');
     }
     ready = true;
   }
