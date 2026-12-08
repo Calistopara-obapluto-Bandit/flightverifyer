@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const crypto = require('node:crypto');
 const { Pool } = require('pg');
 const { createBusService, installBusRoutes } = require('./bus');
+const { normalizePhone } = require('./public/phone');
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -104,11 +105,11 @@ async function initDatabase() {
     const hour = 60 * 60 * 1000;
     const sample = buildShipment({
       service: 'Shiparox Express',
-      origin: 'Lagos, Nigeria',
+      origin: 'New York, United States',
       destination: 'London, United Kingdom',
-      senderName: 'Adeola Ogun',
-      senderPhone: '+234 803 555 0142',
-      senderEmail: 'adeola.ogun@example.com',
+      senderName: 'Alexandra Reed',
+      senderPhone: '+1 (212) 555-0142',
+      senderEmail: 'alexandra.reed@example.com',
       recipientName: 'Grace Whitfield',
       recipientPhone: '+44 7700 900 318',
       recipientEmail: 'grace.whitfield@example.com',
@@ -269,7 +270,6 @@ function requireAdmin(req, res, next) {
 /* ------------------------------------------------------------------ */
 
 const AIRPORTS = {
-  LOS: [6.5774, 3.3212], ABV: [9.0068, 7.2632], PHC: [5.0155, 6.9496], KAN: [12.0476, 8.5246],
   LHR: [51.47, -0.4543], LGW: [51.1537, -0.1821], MAN: [53.3537, -2.275], CDG: [49.0097, 2.5479],
   ORY: [48.7233, 2.3794], AMS: [52.3105, 4.7683], FRA: [50.0379, 8.5622], MUC: [48.3538, 11.7861],
   MAD: [40.4983, -3.5676], BCN: [41.2974, 2.0833], FCO: [41.8003, 12.2389], IST: [41.2753, 28.7519],
@@ -849,6 +849,18 @@ function buildShipment(input, code) {
     createdAt: now,
     updatedAt: now
   };
+  for (const field of ['senderPhone', 'recipientPhone']) {
+    if (shipment[field]) {
+      const phone = normalizePhone(shipment[field]);
+      if (!phone.valid) {
+        const error = new Error(`Enter a valid US (+1) or UK (+44) phone number for the ${field === 'senderPhone' ? 'sender' : 'recipient'}.`);
+        error.status = 400;
+        throw error;
+      }
+      shipment[field] = phone.formatted;
+    }
+  }
+
   return { ...shipment, events: shipmentEvents(shipment) };
 }
 

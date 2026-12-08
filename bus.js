@@ -15,9 +15,9 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { normalizePhone } = require('./public/phone');
 
-const LAGOS_ZONE = 'Africa/Lagos';
-const LAGOS_OFFSET = '+01:00';
+const DEFAULT_TIMEZONE = 'Europe/London';
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -56,15 +56,41 @@ function newId(prefix) {
   return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
 }
 
-function lagosToIso(dateValue, timeValue) {
+function isTimeZone(value) {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function zoneOffsetMs(timestamp, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
+  }).formatToParts(new Date(timestamp));
+  const bag = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return Date.UTC(+bag.year, +bag.month - 1, +bag.day, +bag.hour, +bag.minute, +bag.second) - timestamp;
+}
+
+function zonedToIso(dateValue, timeValue, timeZone = DEFAULT_TIMEZONE) {
   const date = String(dateValue || '').trim();
   const time = String(timeValue || '').trim();
   const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   const timeMatch = /^(\d{2}):(\d{2})$/.exec(time);
-  if (!dateMatch || !timeMatch) return null;
-  const stamp = new Date(`${date}T${time}:00${LAGOS_OFFSET}`);
-  if (Number.isNaN(stamp.getTime())) return null;
-  return stamp.toISOString();
+  if (!dateMatch || !timeMatch || !isTimeZone(timeZone)) return null;
+  const wall = Date.UTC(+dateMatch[1], +dateMatch[2] - 1, +dateMatch[3], +timeMatch[1], +timeMatch[2]);
+  if (!Number.isFinite(wall)) return null;
+  let stamp = wall - zoneOffsetMs(wall, timeZone);
+  stamp = wall - zoneOffsetMs(stamp, timeZone);
+  if (!Number.isFinite(stamp)) return null;
+  return new Date(stamp).toISOString();
+}
+
+function timeZoneFor(route, journey) {
+  const candidate = route?.timezone || journey?.timezone || DEFAULT_TIMEZONE;
+  return isTimeZone(candidate) ? candidate : DEFAULT_TIMEZONE;
 }
 
 function isoOrNull(value) {
@@ -72,29 +98,29 @@ function isoOrNull(value) {
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
 }
 
-function lagosDate(value) {
-  const instant = typeof value === 'number' ? new Date(value) : new Date(value);
-  if (Number.isNaN(instant.getTime())) return '';
+function zonedDate(value, timeZone = DEFAULT_TIMEZONE) {
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime()) || !isTimeZone(timeZone)) return '';
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: LAGOS_ZONE, year: 'numeric', month: '2-digit', day: '2-digit'
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit'
   }).formatToParts(instant);
   const bag = Object.fromEntries(parts.map((part) => [part.type, part.value]));
   return `${bag.year}-${bag.month}-${bag.day}`;
 }
 
-function lagosTime(value) {
+function zonedTime(value, timeZone = DEFAULT_TIMEZONE) {
   const instant = new Date(value);
-  if (Number.isNaN(instant.getTime())) return '';
+  if (Number.isNaN(instant.getTime()) || !isTimeZone(timeZone)) return '';
   return new Intl.DateTimeFormat('en-GB', {
-    timeZone: LAGOS_ZONE, hour: '2-digit', minute: '2-digit', hour12: false
+    timeZone, hour: '2-digit', minute: '2-digit', hour12: false
   }).format(instant);
 }
 
-function formatLagos(value, options = {}) {
+function formatZoned(value, timeZone = DEFAULT_TIMEZONE, options = {}) {
   const instant = new Date(value);
-  if (Number.isNaN(instant.getTime())) return '—';
+  if (Number.isNaN(instant.getTime()) || !isTimeZone(timeZone)) return '—';
   return new Intl.DateTimeFormat('en-GB', {
-    timeZone: LAGOS_ZONE,
+    timeZone,
     weekday: options.weekday === false ? undefined : 'short',
     day: '2-digit',
     month: 'short',
@@ -102,6 +128,15 @@ function formatLagos(value, options = {}) {
     minute: '2-digit',
     hour12: false
   }).format(instant);
+}
+
+function zoneAbbreviation(value, timeZone = DEFAULT_TIMEZONE) {
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime()) || !isTimeZone(timeZone)) return 'UTC';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone, hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
+  }).formatToParts(instant);
+  return parts.find((part) => part.type === 'timeZoneName')?.value || 'UTC';
 }
 
 /* ------------------------------------------------------------------ */
@@ -350,6 +385,7 @@ function computeJourneyState({ journey, company, bus, route, stops = [], now = D
     delayMinutes: Number(journey.delayMinutes) || 0,
     delayReason: journey.delayReason || '',
     delayed: Boolean(journey.delayed) || Number(journey.delayMinutes) > 0,
+    timezone: timeZoneFor(route, journey),
     company: company ? {
       id: company.id, name: company.name, code: company.code, logo: company.logo || '',
       phone: company.phone || '', email: company.email || '', address: company.address || '',
@@ -364,7 +400,7 @@ function computeJourneyState({ journey, company, bus, route, stops = [], now = D
       id: route.id, code: route.code, name: route.name,
       distanceKm: route.distanceKm, durationMin: route.durationMin,
       operatingDays: route.operatingDays || [], operatingStart: route.operatingStart,
-      operatingEnd: route.operatingEnd
+      operatingEnd: route.operatingEnd, timezone: timeZoneFor(route, journey)
     } : null,
     serverTime: new Date(now).toISOString()
   };
@@ -495,6 +531,7 @@ function journeySummary(state) {
     nextStopAt: state.nextStop?.arrivalAt || null,
     remainingMinutes: state.remainingMinutes,
     confirmed: state.confirmed,
+    timezone: state.timezone,
     distanceTotalKm: state.distanceTotalKm,
     publicVisible: state.publicVisible
   };
@@ -537,51 +574,53 @@ function normaliseClock(value, fallback = '06:00') {
 /* ------------------------------------------------------------------ */
 
 const SEED_STOPS = [
-  ['Lagos · Ojota Terminal', 'LOS-OJT', 'Ojota Bus Terminal, Lagos', 'Lagos', 6.579, 3.379],
-  ['Berger Interchange', 'LOS-BRG', 'Berger Bus Stop, Lagos-Ibadan Expressway', 'Lagos', 6.641, 3.379],
-  ['Sagamu Terminal', 'OGN-SGM', 'Sagamu Interchange, Ogun State', 'Sagamu', 6.835, 3.641],
-  ['Ibadan · Challenge', 'OYO-CHL', 'Challenge Bus Terminal, Ibadan', 'Ibadan', 7.35, 3.88],
-  ['Ilorin Terminal', 'KWR-ILR', 'Post Office Bus Terminal, Ilorin', 'Ilorin', 8.5, 4.55],
-  ['Lokoja Terminal', 'KOG-LKJ', 'Ganaja Road, Lokoja', 'Lokoja', 7.8, 6.74],
-  ['Suleja Terminal', 'NGR-SLJ', 'Suleja Motor Park, Niger State', 'Suleja', 9.18, 7.18],
-  ['Abuja · Utako', 'FCT-UTK', 'Utako Bus Terminal, Abuja', 'Abuja', 9.07, 7.46],
-  ['Zuba Terminal', 'FCT-ZBA', 'Zuba Motor Park, Abuja', 'Abuja', 9.053, 7.105],
-  ['Kaduna · Television', 'KDN-TVG', 'Television Bus Stop, Kaduna', 'Kaduna', 10.52, 7.44],
-  ['Benin City · Ring Road', 'EDO-RRD', 'Ring Road Bus Station, Benin City', 'Benin City', 6.335, 5.604],
-  ['Asaba Terminal', 'DTA-ASB', 'Asaba Central Motor Park', 'Asaba', 6.198, 6.727],
-  ['Onitsha Terminal', 'ANA-ONT', 'Upper Iweka, Onitsha', 'Onitsha', 6.14, 6.79],
-  ['Enugu · Holy Ghost', 'ENU-HGP', 'Holy Ghost Bus Terminal, Enugu', 'Enugu', 6.44, 7.5]
+  ['New York · Port Authority Bus Terminal', 'NYC-PABT', '625 8th Avenue, New York, NY 10018', 'New York', 40.757, -73.9903],
+  ['New Haven · Union Station', 'CT-NHV', '50 Union Avenue, New Haven, CT 06519', 'New Haven', 41.305, -72.9277],
+  ['Hartford · Union Station', 'CT-HFD', '1 Union Place, Hartford, CT 06103', 'Hartford', 41.7688, -72.6817],
+  ['Boston · South Station', 'MA-BOS', '700 Atlantic Avenue, Boston, MA 02110', 'Boston', 42.3519, -71.0552],
+  ['Newark · Penn Station', 'NJ-EWR', '1 Raymond Plaza West, Newark, NJ 07102', 'Newark', 40.7345, -74.1646],
+  ['Philadelphia · 30th Street', 'PA-PHL', '2955 Market Street, Philadelphia, PA 19104', 'Philadelphia', 39.9557, -75.1822],
+  ['Baltimore · Downtown', 'MD-BAL', '211 North Charles Street, Baltimore, MD 21201', 'Baltimore', 39.2904, -76.6122],
+  ['Washington · Union Station', 'DC-WAS', '50 Massachusetts Avenue NE, Washington, DC 20002', 'Washington', 38.8977, -77.0063],
+  ['London · Victoria Coach Station', 'LON-VCS', '164 Buckingham Palace Road, London SW1W 9TP', 'London', 51.4933, -0.1494],
+  ['Reading · Station Forecourt', 'RDG-RDG', 'Station Road, Reading RG1 1LZ', 'Reading', 51.458, -0.972],
+  ['Oxford · Gloucester Green', 'OXF-GLG', 'Gloucester Green, Oxford OX1 2BU', 'Oxford', 51.754, -1.262],
+  ['Bristol · Marlborough Street', 'BRS-MST', 'Marlborough Street, Bristol BS1 3NX', 'Bristol', 51.458, -2.59],
+  ['Birmingham · Digbeth Coach Station', 'BHM-DGB', 'Mill Lane, Birmingham B5 6DD', 'Birmingham', 52.475, -1.888],
+  ['Manchester · Chorlton Street', 'MAN-CHS', 'Chorlton Street, Manchester M1 3FY', 'Manchester', 53.4745, -2.237],
+  ['Leeds · Dyer Street Coach Station', 'LDS-DYS', 'Dyer Street, Leeds LS2 8PR', 'Leeds', 53.797, -1.539],
+  ['Sheffield · Pond Street Interchange', 'SHF-PND', 'Pond Street, Sheffield S1 2BD', 'Sheffield', 53.378, -1.465]
 ];
 
 const SEED_ROUTES = [
   {
-    code: 'RT-101', name: 'Lagos — Ibadan Express', stopCodes: ['LOS-OJT', 'LOS-BRG', 'OGN-SGM', 'OYO-CHL'],
-    durationMin: 120, distanceKm: 130, companyCode: 'GIG',
-    path: [[6.579, 3.379], [6.641, 3.379], [6.696, 3.393], [6.752, 3.437], [6.811, 3.48], [6.835, 3.641], [7.02, 3.78], [7.2, 3.86], [7.35, 3.88]]
+    code: 'RT-101', name: 'New York — Boston Northeast Express', stopCodes: ['NYC-PABT', 'CT-NHV', 'CT-HFD', 'MA-BOS'],
+    durationMin: 260, distanceKm: 346, companyCode: 'HUD', timezone: 'America/New_York',
+    path: [[40.757, -73.9903], [40.85, -73.85], [41.0, -73.65], [41.18, -73.19], [41.305, -72.9277], [41.55, -72.75], [41.7688, -72.6817], [42.05, -72.35], [42.25, -71.8], [42.3519, -71.0552]]
   },
   {
-    code: 'RT-204', name: 'Lagos — Abuja Coastal Highway', stopCodes: ['LOS-OJT', 'OYO-CHL', 'KWR-ILR', 'KOG-LKJ', 'FCT-UTK'],
-    durationMin: 660, distanceKm: 750, companyCode: 'CHS',
-    path: [[6.579, 3.379], [6.72, 3.43], [6.835, 3.641], [7.35, 3.88], [8.0, 4.2], [8.5, 4.55], [8.75, 5.2], [8.2, 6.1], [7.8, 6.74], [8.4, 7.0], [9.0, 7.4], [9.18, 7.18], [9.07, 7.46]]
+    code: 'RT-204', name: 'New York — Washington Capital Corridor', stopCodes: ['NYC-PABT', 'NJ-EWR', 'PA-PHL', 'MD-BAL', 'DC-WAS'],
+    durationMin: 280, distanceKm: 360, companyCode: 'LBT', timezone: 'America/New_York',
+    path: [[40.757, -73.9903], [40.72, -74.05], [40.7345, -74.1646], [40.5, -74.35], [39.9557, -75.1822], [39.7, -75.5], [39.2904, -76.6122], [39.0, -76.8], [38.8977, -77.0063]]
   },
   {
-    code: 'RT-310', name: 'Abuja — Kaduna Corridor', stopCodes: ['FCT-UTK', 'FCT-ZBA', 'KDN-TVG'],
-    durationMin: 180, distanceKm: 220, companyCode: 'ABC',
-    path: [[9.07, 7.46], [9.06, 7.3], [9.053, 7.105], [9.4, 7.2], [9.8, 7.3], [10.2, 7.38], [10.52, 7.44]]
+    code: 'RT-310', name: 'London — Bristol West Country', stopCodes: ['LON-VCS', 'RDG-RDG', 'OXF-GLG', 'BRS-MST'],
+    durationMin: 170, distanceKm: 190, companyCode: 'CRC', timezone: 'Europe/London',
+    path: [[51.4933, -0.1494], [51.48, -0.48], [51.458, -0.972], [51.5, -1.15], [51.754, -1.262], [51.7, -1.8], [51.6, -2.2], [51.52, -2.42], [51.458, -2.59]]
   },
   {
-    code: 'RT-412', name: 'Lagos — Onitsha Eastern Link', stopCodes: ['LOS-OJT', 'EDO-RRD', 'DTA-ASB', 'ANA-ONT'],
-    durationMin: 420, distanceKm: 460, companyCode: 'GIG',
-    path: [[6.579, 3.379], [6.5, 4.0], [6.35, 4.8], [6.32, 5.2], [6.335, 5.604], [6.25, 6.2], [6.198, 6.727], [6.14, 6.79]]
+    code: 'RT-412', name: 'London — Leeds Pennine Link', stopCodes: ['LON-VCS', 'BHM-DGB', 'MAN-CHS', 'LDS-DYS'],
+    durationMin: 280, distanceKm: 320, companyCode: 'CRC', timezone: 'Europe/London',
+    path: [[51.4933, -0.1494], [51.75, -0.5], [52.1, -0.9], [52.475, -1.888], [52.8, -1.95], [53.1, -2.1], [53.4745, -2.237], [53.65, -1.95], [53.797, -1.539]]
   }
 ];
 
 function seedLibrary() {
   const now = new Date().toISOString();
   const companies = [
-    ['GIG', 'God Is Good Motors', 'GIGM', '+234 700 444 4663', 'care@gigm.com.ng', '120 Ikorodu Road, Ojota, Lagos', 'gigm.com.ng'],
-    ['CHS', 'Chisco Transport', 'CHISCO', '+234 803 300 0300', 'support@chiscotransport.com', 'Plot 6, Ojota Interchange, Lagos', 'chiscotransport.com'],
-    ['ABC', 'ABC Transport', 'ABC', '+234 700 222 3333', 'reservations@abctransport.com', 'KM 5, Aba Road, Port Harcourt', 'abctransport.com']
+    ['HUD', 'Hudson Coachways', 'HDC', '+1 (212) 555-0142', 'dispatch@hudsoncoachways.example', '625 8th Avenue, New York, NY 10018', 'hudsoncoachways.example'],
+    ['LBT', 'Liberty Trailways', 'LBT', '+1 (215) 555-0187', 'reservations@libertytrailways.example', '2955 Market Street, Philadelphia, PA 19104', 'libertytrailways.example'],
+    ['CRC', 'Crown & Country Coaches', 'CCC', '+44 20 7946 0182', 'travel@crownandcountry.example', '164 Buckingham Palace Road, London SW1W 9TP', 'crownandcountry.example']
   ].map(([code, name, abbreviation, phone, email, address, website]) => ({
     id: newId('cmp'),
     code,
@@ -626,6 +665,7 @@ function seedLibrary() {
       operatingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
       operatingStart: '06:00',
       operatingEnd: '23:30',
+      timezone: route.timezone || DEFAULT_TIMEZONE,
       active: true,
       notes: '',
       createdAt: now,
@@ -634,12 +674,12 @@ function seedLibrary() {
   });
 
   const buses = [
-    ['BUS-101', 'LSD-482-XA', 'GIG', 'Toyota Hiace · Executive', 14, 'available'],
-    ['BUS-102', 'KJA-771-YB', 'GIG', 'Mercedes-Benz Sprinter', 18, 'available'],
-    ['BUS-204', 'LAG-918-KJ', 'CHS', 'MAN Lion Coach', 52, 'in_service'],
-    ['BUS-310', 'ABJ-330-AA', 'ABC', 'Yutong ZK6122', 49, 'available'],
-    ['BUS-412', 'ENU-207-EN', 'GIG', 'Toyota Coaster', 30, 'maintenance'],
-    ['BUS-205', 'LSD-554-CH', 'CHS', 'Marcopolo Viaggio', 44, 'available']
+    ['BUS-101', 'NYC-4821', 'HUD', 'Mercedes-Benz Sprinter', 14, 'available'],
+    ['BUS-102', 'NYC-7719', 'HUD', 'Motor Coach Industries J4500', 52, 'available'],
+    ['BUS-204', 'PA-9182', 'LBT', 'Van Hool TX45', 52, 'in_service'],
+    ['BUS-310', 'LT23 ABC', 'CRC', 'Volvo 9700', 49, 'available'],
+    ['BUS-412', 'LT23 XYZ', 'CRC', 'Mercedes-Benz Tourismo', 30, 'maintenance'],
+    ['BUS-205', 'NJ-5542', 'LBT', 'Setra S 515 HD', 44, 'available']
   ].map(([code, registration, companyCode, type, capacity, availability]) => ({
     id: newId('bus'),
     code,
@@ -657,10 +697,10 @@ function seedLibrary() {
 
   const routeByCode = new Map(routes.map((route) => [route.code, route]));
   const journeySeed = [
-    { route: 'RT-101', bus: 'BUS-101', date: lagosDate(Date.now() - 50 * MINUTE - 60 * MINUTE), dep: lagosTime(Date.now() - 50 * MINUTE), dur: 120 },
-    { route: 'RT-204', bus: 'BUS-204', date: lagosDate(Date.now() + 2 * HOUR), dep: lagosTime(Date.now() + 2 * HOUR), dur: 660 },
-    { route: 'RT-310', bus: 'BUS-310', date: lagosDate(Date.now() - 5 * HOUR), dep: lagosTime(Date.now() - 5 * HOUR), dur: 180 },
-    { route: 'RT-412', bus: 'BUS-205', date: lagosDate(Date.now() - 3 * HOUR), dep: lagosTime(Date.now() - 3 * HOUR), dur: 420 }
+    { route: 'RT-101', bus: 'BUS-101', offsetMin: -110, dur: 260 },
+    { route: 'RT-204', bus: 'BUS-204', offsetMin: 120, dur: 280 },
+    { route: 'RT-310', bus: 'BUS-310', offsetMin: -300, dur: 170 },
+    { route: 'RT-412', bus: 'BUS-412', offsetMin: -180, dur: 280 }
   ];
 
   const journeys = [];
@@ -668,7 +708,8 @@ function seedLibrary() {
     const route = routeByCode.get(seed.route);
     const bus = buses.find((entry) => entry.code === seed.bus);
     const company = companies.find((entry) => entry.id === bus.companyId);
-    const departureAt = lagosToIso(seed.date, seed.dep);
+    const moment = Date.now() + seed.offsetMin * MINUTE;
+    const departureAt = zonedToIso(zonedDate(moment, route.timezone), zonedTime(moment, route.timezone), route.timezone);
     const arrivalAt = new Date(Date.parse(departureAt) + seed.dur * MINUTE).toISOString();
     const routeStops = route.stopIds.map((id) => stops.find((stop) => stop.id === id));
     const stopTimes = buildStopTimes(route, departureAt, arrivalAt, routeStops);
@@ -697,11 +738,12 @@ function seedLibrary() {
     });
   }
 
-  // A delayed local service and a cancelled departure make the sample desk show
-  // every state an operator can publish.
+  // A delayed service and a cancelled departure show every state an operator
+  // can publish.
   const delayedRoute = routes.find((route) => route.code === 'RT-101');
-  const delayedDep = new Date(Date.now() - 40 * MINUTE).toISOString();
-  const delayedArr = new Date(Date.parse(delayedDep) + 120 * MINUTE).toISOString();
+  const delayedMoment = Date.now() - 40 * MINUTE;
+  const delayedDep = zonedToIso(zonedDate(delayedMoment, delayedRoute.timezone), zonedTime(delayedMoment, delayedRoute.timezone), delayedRoute.timezone);
+  const delayedArr = new Date(Date.parse(delayedDep) + 260 * MINUTE).toISOString();
   const delayedBus = buses.find((entry) => entry.code === 'BUS-102');
   const delayedStops = delayedRoute.stopIds.map((id) => stops.find((stop) => stop.id === id));
   journeys.push({
@@ -720,7 +762,7 @@ function seedLibrary() {
     status: 'delayed',
     delayed: true,
     delayMinutes: 35,
-    delayReason: 'Traffic build-up at Berger interchange.',
+    delayReason: 'Heavy traffic on the Connecticut Turnpike.',
     confirmedArrivalAt: null,
     publicVisible: true,
     notes: 'Revised arrival published at the despatch window.',
@@ -732,7 +774,7 @@ function seedLibrary() {
   const cancelledBus = buses.find((entry) => entry.code === 'BUS-205');
   const cancelledStops = cancelledRoute.stopIds.map((id) => stops.find((stop) => stop.id === id));
   const cancelledDep = new Date(Date.now() + DAY).toISOString();
-  const cancelledArr = new Date(Date.parse(cancelledDep) + 660 * MINUTE).toISOString();
+  const cancelledArr = new Date(Date.parse(cancelledDep) + 280 * MINUTE).toISOString();
   journeys.push({
     id: newId('jrn'),
     code: `JRN-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
@@ -916,7 +958,7 @@ function createBusService({ pool, dataDirectory }) {
       const bus = maps.buses.get(journey.busId);
       const route = maps.routes.get(journey.routeId);
       if (!route || !visibleState(journey, route, bus, company)) continue;
-      if (date && lagosDate(journey.departureAt) !== date) continue;
+      if (date && zonedDate(journey.departureAt, timeZoneFor(route, journey)) !== date) continue;
       if (from && !journey.origin.toLowerCase().includes(from)) continue;
       if (to && !journey.destination.toLowerCase().includes(to)) continue;
       if (operator && !`${company.name} ${company.code}`.toLowerCase().includes(operator)) continue;
@@ -941,7 +983,7 @@ function createBusService({ pool, dataDirectory }) {
       if (byStatus !== 0) return byStatus;
       return Date.parse(left.departureAt) - Date.parse(right.departureAt);
     });
-    return { journeys: results.slice(0, 60), serverTime: new Date(now).toISOString(), timezone: LAGOS_ZONE };
+    return { journeys: results.slice(0, 60), serverTime: new Date(now).toISOString(), timezone: 'local' };
   }
 
   async function detail(id, { publicOnly = false } = {}) {
@@ -971,7 +1013,7 @@ function createBusService({ pool, dataDirectory }) {
         createdAt: journey.createdAt
       },
       serverTime: state.serverTime,
-      timezone: LAGOS_ZONE,
+      timezone: state.timezone,
       source: 'Published journey schedule and configured route geometry'
     };
   }
@@ -1021,10 +1063,11 @@ function createBusService({ pool, dataDirectory }) {
           stopCount: stops.length,
           busCount: new Set(buses.map((bus) => bus.id)).size,
           operatingDays: route.operatingDays,
+          timezone: timeZoneFor(route),
           path: route.path
         };
       });
-    return { routes, serverTime: new Date().toISOString(), timezone: LAGOS_ZONE };
+    return { routes, serverTime: new Date().toISOString(), timezone: 'local' };
   }
 
   async function adminOverview() {
@@ -1079,7 +1122,7 @@ function createBusService({ pool, dataDirectory }) {
       }),
       audit,
       serverTime: new Date(now).toISOString(),
-      timezone: LAGOS_ZONE,
+      timezone: 'UTC',
       storage: pool ? 'postgres' : 'file'
     };
   }
@@ -1120,6 +1163,15 @@ function createBusService({ pool, dataDirectory }) {
       createdAt: existing?.createdAt || now,
       updatedAt: now
     };
+    if (record.phone) {
+      const phone = normalizePhone(record.phone);
+      if (!phone.valid) {
+        const error = new Error('Enter a valid US (+1) or UK (+44) phone number.');
+        error.status = 400;
+        throw error;
+      }
+      record.phone = phone.formatted;
+    }
     if (record.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(record.email)) {
       const error = new Error('Enter a valid company email address.');
       error.status = 400;
@@ -1321,6 +1373,7 @@ function createBusService({ pool, dataDirectory }) {
         : (existing?.operatingDays || OPERATING_DAYS),
       operatingStart: normaliseClock(input.operatingStart, existing?.operatingStart || '06:00'),
       operatingEnd: normaliseClock(input.operatingEnd, existing?.operatingEnd || '22:00'),
+      timezone: isTimeZone(input.timezone) ? input.timezone : (existing?.timezone || DEFAULT_TIMEZONE),
       active: flag(input.active, existing?.active !== false),
       notes: text(input.notes, 200),
       createdAt: existing?.createdAt || now,
@@ -1341,15 +1394,16 @@ function createBusService({ pool, dataDirectory }) {
   /* --------------------------- journeys ---------------------------- */
 
   function journeySchedule(input, route, stops, existing) {
-    const departureAt = lagosToIso(input.departureDate, input.departureTime);
-    const arrivalAt = lagosToIso(input.arrivalDate, input.arrivalTime);
+    const timezone = timeZoneFor(route);
+    const departureAt = zonedToIso(input.departureDate, input.departureTime, timezone);
+    const arrivalAt = zonedToIso(input.arrivalDate, input.arrivalTime, timezone);
     if (!departureAt) {
-      const error = new Error('Enter the departure date and time in Africa/Lagos.');
+      const error = new Error(`Enter the departure date and time in ${timezone}.`);
       error.status = 400;
       throw error;
     }
     if (!arrivalAt) {
-      const error = new Error('Enter the expected arrival date and time in Africa/Lagos.');
+      const error = new Error(`Enter the expected arrival date and time in ${timezone}.`);
       error.status = 400;
       throw error;
     }
@@ -1363,8 +1417,8 @@ function createBusService({ pool, dataDirectory }) {
       const manual = [];
       for (const entry of input.stopSchedule) {
         if (!stops.some((stop) => stop.id === entry.stopId)) continue;
-        const stopDeparture = lagosToIso(entry.departureDate || input.departureDate, entry.departureTime);
-        const stopArrival = lagosToIso(entry.arrivalDate || input.departureDate, entry.arrivalTime || entry.departureTime);
+        const stopDeparture = zonedToIso(entry.departureDate || input.departureDate, entry.departureTime, timezone);
+        const stopArrival = zonedToIso(entry.arrivalDate || input.departureDate, entry.arrivalTime || entry.departureTime, timezone);
         if (!stopArrival || !stopDeparture) continue;
         manual.push({ stopId: entry.stopId, arrivalAt: stopArrival, departureAt: stopDeparture });
       }
@@ -1767,9 +1821,11 @@ module.exports = {
   fractionForPoint,
   positionAtKm,
   buildStopTimes,
-  lagosToIso,
-  lagosDate,
-  lagosTime,
-  formatLagos,
-  LAGOS_ZONE
+  zonedToIso,
+  zonedDate,
+  zonedTime,
+  formatZoned,
+  zoneAbbreviation,
+  timeZoneFor,
+  DEFAULT_TIMEZONE
 };

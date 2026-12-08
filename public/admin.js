@@ -467,6 +467,19 @@ if (shipmentForm) {
     setStatus(shipmentStatus, '');
     try {
       const values = Object.fromEntries(new FormData(shipmentForm));
+      const phoneApi = window.AiroPackPhone;
+      if (phoneApi) {
+        for (const field of ['senderPhone', 'recipientPhone']) {
+          if (!values[field]) continue;
+          const hint = values[`${field.replace('Phone', 'Country')}`];
+          const result = phoneApi.normalizePhone(values[field], hint);
+          if (!result.valid) {
+            setStatus(shipmentStatus, result.error, true);
+            return;
+          }
+          values[field] = result.formatted;
+        }
+      }
       for (const field of ['pieces', 'weightKg', 'declaredValue']) {
         if (values[field] !== undefined && values[field] !== '') values[field] = Number(values[field]);
       }

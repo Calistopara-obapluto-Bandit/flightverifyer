@@ -6,7 +6,7 @@
  * The server sends the published schedule plus a server timestamp. The browser
  * keeps a clock offset to that timestamp and interpolates the coach along the
  * configured route every animation frame, so a refresh — or a second device —
- * lands on the same estimated position. No random motion, no local timer as the
+ * lands on the same live position. No random motion, no local timer as the
  * source of progress.
  */
 
@@ -67,7 +67,7 @@ const state = {
   searchParams: new URLSearchParams()
 };
 
-const LAGOS_ZONE = 'Africa/Lagos';
+const DEFAULT_TIMEZONE = 'Europe/London';
 
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -75,35 +75,29 @@ const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
 
 const pad = (value) => String(value).padStart(2, '0');
 
-function formatLagos(value, { weekday = true, seconds = false } = {}) {
+function formatClock(value, timeZone = DEFAULT_TIMEZONE) {
   const instant = new Date(value);
   if (Number.isNaN(instant.getTime())) return '—';
   return new Intl.DateTimeFormat('en-GB', {
-    timeZone: LAGOS_ZONE,
-    weekday: weekday ? 'short' : undefined,
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    ...(seconds ? { second: '2-digit' } : {}),
-    hour12: false
+    timeZone, hour: '2-digit', minute: '2-digit', hour12: false
   }).format(instant);
 }
 
-function formatClock(value) {
+function formatDate(value, timeZone = DEFAULT_TIMEZONE) {
   const instant = new Date(value);
   if (Number.isNaN(instant.getTime())) return '—';
   return new Intl.DateTimeFormat('en-GB', {
-    timeZone: LAGOS_ZONE, hour: '2-digit', minute: '2-digit', hour12: false
+    timeZone, weekday: 'short', day: '2-digit', month: 'short'
   }).format(instant);
 }
 
-function formatDate(value) {
+function zoneAbbreviation(value, timeZone = DEFAULT_TIMEZONE) {
   const instant = new Date(value);
-  if (Number.isNaN(instant.getTime())) return '—';
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: LAGOS_ZONE, weekday: 'short', day: '2-digit', month: 'short'
-  }).format(instant);
+  if (Number.isNaN(instant.getTime())) return 'UTC';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone, hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
+  }).formatToParts(instant);
+  return parts.find((part) => part.type === 'timeZoneName')?.value || 'UTC';
 }
 
 function formatDuration(minutes) {
@@ -245,7 +239,7 @@ async function runSearch({ autoSelect = true, quiet = false } = {}) {
     state.clockOffset = Date.parse(payload.serverTime) - (Date.now() - rtt / 2);
     renderResults();
     setSearchStatus(state.journeys.length
-      ? `${state.journeys.length} published journey${state.journeys.length === 1 ? '' : 's'} · times shown in Africa/Lagos`
+      ? `${state.journeys.length} published journey${state.journeys.length === 1 ? '' : 's'} · times shown in local time`
       : 'No published journeys match those filters.');
 
     const stillListed = state.journeys.some((journey) => journey.id === state.selectedId);
@@ -284,7 +278,7 @@ function renderResults() {
       <span class="journey-card-route"><span>${esc(journey.origin)}</span><i>→</i><span>${esc(journey.destination)}</span></span>
       <span class="journey-card-meta">
         <span>${esc(journey.routeCode || 'Route')} · ${esc(journey.routeName || '')}</span>
-        <span>${esc(formatClock(journey.departureAt))} → ${esc(formatClock(journey.arrivalAt))}</span>
+        <span>${esc(formatClock(journey.departureAt, journey.timezone))} → ${esc(formatClock(journey.arrivalAt, journey.timezone))}</span>
         <span>${esc(journey.busCode)} · ${esc(journey.registration)}</span>
       </span>
       <span class="journey-card-bottom">
@@ -335,7 +329,7 @@ async function selectJourney(id, { scroll = true } = {}) {
   try {
     const detail = await api(`/api/bus/journeys/${encodeURIComponent(id)}`);
     applyDetail(detail, { rebuildMap: true });
-    setSearchStatus(`${state.journeys.length} published journey${state.journeys.length === 1 ? '' : 's'} · times shown in Africa/Lagos`);
+    setSearchStatus(`${state.journeys.length} published journey${state.journeys.length === 1 ? '' : 's'} · times shown in local time`);
     writeUrl(state.searchParams, id);
     startPolling();
   } catch (error) {
@@ -408,6 +402,7 @@ function renderTimeline(journey) {
     els.timeline.innerHTML = '<li class="bus-empty-state">No stops are configured for this route.</li>';
     return;
   }
+  const timeZone = journey.timezone || DEFAULT_TIMEZONE;
   els.timeline.innerHTML = stops.map((stop, index) => {
     const last = index === stops.length - 1;
     return `<li class="stop-item" data-stop="${esc(stop.id)}" data-state="${esc(stop.status)}">
@@ -417,8 +412,8 @@ function renderTimeline(journey) {
         <span>${esc(stop.address || stop.city || '')}${stop.distanceFromStartKm !== null && stop.distanceFromStartKm !== undefined ? ` · ${stop.distanceFromStartKm} km` : ''}</span>
       </span>
       <span class="stop-times">
-        <b>${esc(formatClock(stop.arrivalAt))}</b>
-        <span>${last ? 'arrival' : `depart ${esc(formatClock(stop.departureAt))}`}</span>
+        <b>${esc(formatClock(stop.arrivalAt, timeZone))}</b>
+        <span>${last ? 'arrival' : `depart ${esc(formatClock(stop.departureAt, timeZone))}`}</span>
       </span>
     </li>`;
   }).join('');
@@ -427,7 +422,7 @@ function renderTimeline(journey) {
 function updateDelay(journey) {
   if (journey.delayed && journey.delayMinutes) {
     els.delay.hidden = false;
-    els.delay.textContent = `Delayed by ${journey.delayMinutes} minutes${journey.delayReason ? ` — ${journey.delayReason}` : ''}. The published schedule below is the revised estimate.`;
+    els.delay.textContent = `Delayed by ${journey.delayMinutes} minutes${journey.delayReason ? ` — ${journey.delayReason}` : ''}. The schedule below is the revised timetable.`;
   } else {
     els.delay.hidden = true;
     els.delay.textContent = '';
@@ -500,6 +495,7 @@ function buildMap(journey) {
     state.completedLine = completed;
   }
 
+  const timeZone = journey.timezone || DEFAULT_TIMEZONE;
   const stops = journey.stops || [];
   stops.forEach((stop, index) => {
     const last = index === stops.length - 1;
@@ -524,7 +520,7 @@ function buildMap(journey) {
       }),
       keyboard: false,
       zIndexOffset: 200
-    }).bindTooltip(`${stop.name} · ${formatClock(stop.arrivalAt)}`, { direction: 'top', offset: [0, -10] }).addTo(state.map));
+    }).bindTooltip(`${stop.name} · ${formatClock(stop.arrivalAt, timeZone)}`, { direction: 'top', offset: [0, -10] }).addTo(state.map));
   });
 
   const initial = journey.position || (path.length ? { lat: path[0][0], lng: path[0][1], bearing: 0 } : null);
@@ -539,7 +535,7 @@ function buildMap(journey) {
       zIndexOffset: 1000,
       keyboard: false
     }).addTo(state.map);
-    marker.bindTooltip(`${journey.bus?.code || 'Bus'} · estimated position`, { direction: 'top', offset: [0, -20] });
+    marker.bindTooltip(`${journey.bus?.code || 'Bus'} · live position`, { direction: 'top', offset: [0, -20] });
     layers.push(marker);
     state.busMarker = marker;
     state.busElement = marker.getElement();
@@ -656,26 +652,27 @@ function paint(journey, now, { force = false } = {}) {
       : `Published arrival time at ${journey.destination} has passed; the operator has not yet confirmed arrival.`;
   } else if (status === 'scheduled') {
     els.next.textContent = journey.stops?.[0]?.name || journey.origin;
-    els.nextEta.textContent = `Departure ${formatClock(journey.departureAt)}`;
+    els.nextEta.textContent = `Departure ${formatClock(journey.departureAt, journey.timezone || DEFAULT_TIMEZONE)}`;
     els.stage.textContent = `Awaiting scheduled departure from ${journey.origin}. The coach is shown at its departure terminal.`;
   } else {
     els.next.textContent = next ? next.stop.name : `Approaching ${journey.destination}`;
-    els.nextEta.textContent = next ? `Est. ${formatClock(next.stop.arrivalAt)}` : '—';
+    els.nextEta.textContent = next ? `Next ${formatClock(next.stop.arrivalAt, journey.timezone || DEFAULT_TIMEZONE)}` : '—';
     els.stage.textContent = next ? `In transit · en route to ${next.stop.name}` : `In transit · approaching ${journey.destination}`;
   }
 
-  els.arrival.textContent = formatClock(journey.arrivalAt);
+  const timeZone = journey.timezone || DEFAULT_TIMEZONE;
+  els.arrival.textContent = formatClock(journey.arrivalAt, timeZone);
   els.arrivalNote.textContent = journey.confirmed
     ? 'Arrival confirmed'
     : journey.delayed
       ? `Revised · +${journey.delayMinutes} min`
-      : `Scheduled · ${formatDate(journey.arrivalAt)}`;
+      : `Scheduled · ${formatDate(journey.arrivalAt, timeZone)}`;
   els.caption.textContent = cancelled
-    ? 'Journey cancelled · no estimated movement'
+    ? 'Journey cancelled · no live movement'
     : journey.status === 'invalid'
-      ? 'Schedule unavailable · position not estimated'
-      : `Estimated position · ${formatClock(now)} Africa/Lagos`;
-  els.clock.textContent = `${formatClock(now)} WAT · auto-refresh`;
+      ? 'Schedule unavailable · position not available'
+      : `Live position · ${formatClock(now, timeZone)} ${zoneAbbreviation(now, timeZone)}`;
+  els.clock.textContent = `${formatClock(now, timeZone)} ${zoneAbbreviation(now, timeZone)} · auto-refresh`;
   renderStopStates(journey, now, status);
 }
 

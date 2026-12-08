@@ -7,7 +7,7 @@ const {
   buildGeometry,
   positionAtKm,
   buildStopTimes,
-  lagosToIso
+  zonedToIso
 } = require('../bus');
 
 const MINUTE = 60 * 1000;
@@ -16,18 +16,19 @@ const HOUR = 60 * MINUTE;
 const route = {
   id: 'rte_test0001',
   code: 'TEST-1',
-  name: 'Test corridor',
-  path: [[6.5, 3.4], [6.8, 3.5], [7.1, 3.7], [7.4, 4.0]],
+  name: 'Northeast corridor',
+  timezone: 'America/New_York',
+  path: [[40.757, -73.99], [41.0, -73.5], [41.8, -72.7], [42.35, -71.06]],
   stopIds: ['stp_a', 'stp_b', 'stp_c', 'stp_d'],
   distanceKm: 120,
   durationMin: 120
 };
 
 const stops = [
-  { id: 'stp_a', name: 'Alpha terminal', lat: 6.5, lng: 3.4, code: 'A', address: '', city: 'Alpha' },
-  { id: 'stp_b', name: 'Bravo stop', lat: 6.8, lng: 3.5, code: 'B', address: '', city: 'Bravo' },
-  { id: 'stp_c', name: 'Charlie stop', lat: 7.1, lng: 3.7, code: 'C', address: '', city: 'Charlie' },
-  { id: 'stp_d', name: 'Delta terminal', lat: 7.4, lng: 4.0, code: 'D', address: '', city: 'Delta' }
+  { id: 'stp_a', name: 'New York · Port Authority Terminal', lat: 40.757, lng: -73.99, code: 'NYC-PAB', address: '', city: 'New York' },
+  { id: 'stp_b', name: 'New Haven · Union Station', lat: 41.0, lng: -73.5, code: 'NHV-UNI', address: '', city: 'New Haven' },
+  { id: 'stp_c', name: 'Hartford · Union Station', lat: 41.8, lng: -72.7, code: 'HFD-UNI', address: '', city: 'Hartford' },
+  { id: 'stp_d', name: 'Boston · South Station', lat: 42.35, lng: -71.06, code: 'BOS-SOU', address: '', city: 'Boston' }
 ];
 
 function journeyFor(departure, arrival, extra = {}) {
@@ -50,16 +51,23 @@ function journeyFor(departure, arrival, extra = {}) {
 }
 
 const company = { id: 'cmp_test0001', name: 'Test Coaches', code: 'TST', active: true };
-const bus = { id: 'bus_test0001', code: 'BUS-1', registration: 'TST-001', type: 'Coach', capacity: 50, active: true };
+const bus = { id: 'bus_test0001', code: 'BUS-1', registration: 'NY-4821-AB', type: 'Coach', capacity: 50, active: true };
 
 function stateAt(journey, now) {
   return computeJourneyState({ journey, company, bus, route, stops, now });
 }
 
-test('Lagos wall-clock times convert to UTC with the +01:00 offset', () => {
-  assert.equal(lagosToIso('2026-12-09', '08:00'), '2026-12-09T07:00:00.000Z');
-  assert.equal(lagosToIso('2026-12-09', '22:30'), '2026-12-09T21:30:00.000Z');
-  assert.equal(lagosToIso('nonsense', '08:00'), null);
+test('US Eastern wall-clock times convert to UTC across daylight saving boundaries', () => {
+  assert.equal(zonedToIso('2026-12-09', '08:00', 'America/New_York'), '2026-12-09T13:00:00.000Z');
+  assert.equal(zonedToIso('2026-12-09', '22:30', 'America/New_York'), '2026-12-10T03:30:00.000Z');
+  assert.equal(zonedToIso('2026-07-09', '08:00', 'America/New_York'), '2026-07-09T12:00:00.000Z');
+  assert.equal(zonedToIso('nonsense', '08:00', 'America/New_York'), null);
+});
+
+test('UK wall-clock times convert to UTC across daylight saving boundaries', () => {
+  assert.equal(zonedToIso('2026-12-09', '08:00', 'Europe/London'), '2026-12-09T08:00:00.000Z');
+  assert.equal(zonedToIso('2026-12-09', '22:30', 'Europe/London'), '2026-12-09T22:30:00.000Z');
+  assert.equal(zonedToIso('2026-07-09', '08:00', 'Europe/London'), '2026-07-09T07:00:00.000Z');
 });
 
 test('a journey before departure holds the bus at the departure terminal', () => {
@@ -75,7 +83,7 @@ test('a journey before departure holds the bus at the departure terminal', () =>
 });
 
 test('at the exact departure timestamp the journey is in transit at the first point', () => {
-  const departure = Date.parse('2026-12-09T07:00:00.000Z');
+  const departure = Date.parse('2026-12-09T13:00:00.000Z');
   const journey = journeyFor(new Date(departure).toISOString(), new Date(departure + 2 * HOUR).toISOString());
   const state = stateAt(journey, departure);
   assert.equal(state.status, 'in_transit');
@@ -85,7 +93,7 @@ test('at the exact departure timestamp the journey is in transit at the first po
 });
 
 test('mid-journey progress is timestamp based and distance weighted', () => {
-  const departure = Date.parse('2026-12-09T07:00:00.000Z');
+  const departure = Date.parse('2026-12-09T13:00:00.000Z');
   const journey = journeyFor(new Date(departure).toISOString(), new Date(departure + 2 * HOUR).toISOString());
   const state = stateAt(journey, departure + HOUR);
   assert.equal(state.status, 'in_transit');
@@ -109,7 +117,7 @@ test('mid-journey progress is timestamp based and distance weighted', () => {
 });
 
 test('the bus reaches the destination at the expected arrival time and stays there', () => {
-  const departure = Date.parse('2026-12-09T07:00:00.000Z');
+  const departure = Date.parse('2026-12-09T13:00:00.000Z');
   const arrival = departure + 2 * HOUR;
   const journey = journeyFor(new Date(departure).toISOString(), new Date(arrival).toISOString());
 
@@ -129,7 +137,7 @@ test('the bus reaches the destination at the expected arrival time and stays the
 });
 
 test('an administrator-confirmed arrival is labelled differently from a schedule that merely elapsed', () => {
-  const departure = Date.parse('2026-12-09T07:00:00.000Z');
+  const departure = Date.parse('2026-12-09T13:00:00.000Z');
   const arrival = departure + 2 * HOUR;
   const journey = journeyFor(new Date(departure).toISOString(), new Date(arrival).toISOString(), {
     status: 'completed',
@@ -142,19 +150,19 @@ test('an administrator-confirmed arrival is labelled differently from a schedule
 });
 
 test('overnight journeys use explicit dates, not a clock-only comparison', () => {
-  const departure = Date.parse('2026-12-09T21:30:00.000Z');
-  const arrival = Date.parse('2026-12-10T05:00:00.000Z');
+  const departure = Date.parse('2026-12-10T02:30:00.000Z');
+  const arrival = Date.parse('2026-12-10T10:00:00.000Z');
   const journey = journeyFor(new Date(departure).toISOString(), new Date(arrival).toISOString());
   assert.equal((arrival - departure) / HOUR, 7.5);
 
-  const overnight = stateAt(journey, Date.parse('2026-12-10T01:15:00.000Z'));
+  const overnight = stateAt(journey, Date.parse('2026-12-10T06:15:00.000Z'));
   assert.equal(overnight.status, 'in_transit');
   assert.ok(overnight.progressPct > 49 && overnight.progressPct < 51);
   assert.ok(overnight.nextStop);
 });
 
 test('a delayed journey keeps its original scheduled arrival and measured delay', () => {
-  const departure = Date.parse('2026-12-09T07:00:00.000Z');
+  const departure = Date.parse('2026-12-09T13:00:00.000Z');
   const scheduledArrival = departure + 2 * HOUR;
   const delayedArrival = scheduledArrival + 30 * MINUTE;
   const journey = journeyFor(new Date(departure).toISOString(), new Date(delayedArrival).toISOString(), {
@@ -174,7 +182,7 @@ test('a delayed journey keeps its original scheduled arrival and measured delay'
 });
 
 test('a cancelled journey publishes no movement and says it was cancelled', () => {
-  const departure = Date.parse('2026-12-09T07:00:00.000Z');
+  const departure = Date.parse('2026-12-09T13:00:00.000Z');
   const journey = journeyFor(new Date(departure).toISOString(), new Date(departure + 2 * HOUR).toISOString(), {
     status: 'cancelled',
     cancelReason: 'Vehicle withdrawn'
@@ -187,7 +195,7 @@ test('a cancelled journey publishes no movement and says it was cancelled', () =
 });
 
 test('an invalid schedule is reported instead of inventing a position', () => {
-  const departure = Date.parse('2026-12-09T07:00:00.000Z');
+  const departure = Date.parse('2026-12-09T13:00:00.000Z');
   const journey = journeyFor(new Date(departure).toISOString(), new Date(departure - HOUR).toISOString());
   const state = stateAt(journey, departure);
   assert.equal(state.status, 'invalid');
@@ -197,7 +205,7 @@ test('an invalid schedule is reported instead of inventing a position', () => {
 });
 
 test('stops follow their configured order and carry estimated arrival and departure times', () => {
-  const departure = Date.parse('2026-12-09T07:00:00.000Z');
+  const departure = Date.parse('2026-12-09T13:00:00.000Z');
   const arrival = departure + 2 * HOUR;
   const journey = journeyFor(new Date(departure).toISOString(), new Date(arrival).toISOString());
   const state = stateAt(journey, departure + 30 * MINUTE);
@@ -216,7 +224,7 @@ test('stops follow their configured order and carry estimated arrival and depart
 });
 
 test('progress is clamped and does not depend on the process clock', () => {
-  const departure = Date.parse('2026-12-09T07:00:00.000Z');
+  const departure = Date.parse('2026-12-09T13:00:00.000Z');
   const arrival = departure + HOUR;
   const journey = journeyFor(new Date(departure).toISOString(), new Date(arrival).toISOString());
   assert.equal(stateAt(journey, departure - 24 * HOUR).progressPct, 0);

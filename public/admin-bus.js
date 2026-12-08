@@ -59,26 +59,42 @@
     else delete els.status.dataset.state;
   }
 
-  function lagosParts(value) {
+  const TIMEZONE_CHOICES = [
+    'America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix',
+    'America/Los_Angeles', 'Europe/London', 'Europe/Bristol', 'Europe/Manchester'
+  ];
+
+  function localParts(value, timeZone) {
     const instant = new Date(value);
     if (Number.isNaN(instant.getTime())) return { date: '', time: '' };
     const date = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit'
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit'
     }).format(instant);
     const time = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', hour12: false
+      timeZone, hour: '2-digit', minute: '2-digit', hour12: false
     }).format(instant);
     return { date, time };
   }
 
-  function lagosLabel(value) {
+  function localLabel(value, timeZone) {
     const instant = new Date(value);
     if (Number.isNaN(instant.getTime())) return '—';
     return new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Africa/Lagos', weekday: 'short', day: '2-digit', month: 'short',
+      timeZone, weekday: 'short', day: '2-digit', month: 'short',
       hour: '2-digit', minute: '2-digit', hour12: false
     }).format(instant);
   }
+
+  function zoneOffsetMs(timeZone, instant) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit'
+    }).formatToParts(instant).reduce((acc, part) => { acc[part.type] = part.value; return acc; }, {});
+    const asUTC = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day),
+      Number(parts.hour) % 24, Number(parts.minute), Number(parts.second));
+    return asUTC - instant.getTime();
+  }
+
 
   function durationLabel(minutes) {
     const total = Math.max(0, Math.round(Number(minutes) || 0));
@@ -121,9 +137,9 @@
       state.data = await api('/api/admin/bus/overview');
       renderStats();
       renderPanel();
-      setStatus(message || `Bus network loaded · ${state.data.storage === 'postgres' ? 'Postgres' : 'local file'} storage · server clock ${lagosLabel(state.data.serverTime)}`, 'ok');
+      setStatus(message || `Bus network loaded · ${state.data.storage === 'postgres' ? 'Postgres' : 'local file'} storage · server clock ${localLabel(state.data.serverTime, 'UTC')}`, 'ok');
       window.setTimeout(() => {
-        if (els.status.dataset.state === 'ok') setStatus(`Bus network loaded · ${state.data.storage === 'postgres' ? 'Postgres' : 'local file'} storage · last checked ${lagosLabel(state.data.serverTime)}`);
+        if (els.status.dataset.state === 'ok') setStatus(`Bus network loaded · ${state.data.storage === 'postgres' ? 'Postgres' : 'local file'} storage · last checked ${localLabel(state.data.serverTime, 'UTC')}`);
       }, 4000);
     } catch (error) {
       if (error.status === 401) {
@@ -321,7 +337,7 @@
         <td><b class="cell-strong mono">${esc(journey.code)}</b><small>${esc(company?.name || '—')}</small></td>
         <td>${esc(bus?.code || '—')}<small>${esc(bus?.registration || '')} · ${esc(bus?.type || '')}</small></td>
         <td>${esc(route?.code || '—')}<small>${esc(journey.origin)} → ${esc(journey.destination)}</small></td>
-        <td class="mono">${esc(lagosLabel(journey.departureAt))}<small>arr ${esc(lagosLabel(journey.arrivalAt))}</small></td>
+        <td class="mono">${esc(localLabel(journey.departureAt, route?.timezone || 'Europe/London'))}<small>arr ${esc(localLabel(journey.arrivalAt, route?.timezone || 'Europe/London'))}</small></td>
         <td class="bus-progress-cell">
           <span class="bus-pill" data-tone="${toneForStatus(view.status)}">${esc(view.statusLabel || journey.status)}</span>
           <div class="bus-progress-bar"><i style="width:${journey.status === 'cancelled' ? 0 : progress}%"></i></div>
@@ -350,7 +366,7 @@
           <option value="completed"${state.statusFilter === 'completed' ? ' selected' : ''}>Completed</option>
           <option value="cancelled"${state.statusFilter === 'cancelled' ? ' selected' : ''}>Cancelled</option>
         </select></label>`, 'Search journeys', 'Journey code, bus, route, terminal…')}
-      ${table(['Journey', 'Bus', 'Route', 'Schedule (WAT)', 'Progress', 'Visibility', 'Actions'], rows, 'No journeys published yet.')}
+      ${table(['Journey', 'Bus', 'Route', 'Schedule (local)', 'Progress', 'Visibility', 'Actions'], rows, 'No journeys published yet.')}
       <p class="bus-admin-foot"><span>${state.data.stats.activeJourneys} in transit · ${state.data.stats.upcomingJourneys} upcoming · ${state.data.stats.delayedJourneys} delayed</span><span>Public positions follow these timetables</span></p>`;
     bindJourneyTimes();
   }
@@ -366,7 +382,7 @@
       </div>
       <ul class="bus-audit-list">
         ${(state.data.audit || []).length ? state.data.audit.map((entry) => `
-          <li><span class="mono">${esc(lagosLabel(entry.at))}</span><span><b>${esc(entry.action)}</b> · ${esc(entry.summary)} <span class="mono">(${esc(entry.actor || 'admin')})</span></span></li>`).join('') : '<li>No administrative changes recorded yet.</li>'}
+          <li><span class="mono">${esc(localLabel(entry.at, 'UTC'))}</span><span><b>${esc(entry.action)}</b> · ${esc(entry.summary)} <span class="mono">(${esc(entry.actor || 'admin')})</span></span></li>`).join('') : '<li>No administrative changes recorded yet.</li>'}
       </ul>
       <p class="bus-admin-foot"><span>${state.data.audit?.length || 0} recent entries · retained in storage</span><span>Every create, edit, delay and status change is logged</span></p>`;
     $('#bus-audit-refresh')?.addEventListener('click', () => refresh('Audit trail refreshed.'));
@@ -536,10 +552,14 @@
       return formShell('company', record ? `Edit ${record.name}` : 'Register transport company',
         'Companies own buses and routes. Logos are stored with the company record.', `
         <div class="bus-form-grid">
-          <label class="span-2">Company name<input name="name" required maxlength="90" value="${esc(record?.name || '')}" placeholder="God Is Good Motors"></label>
-          <label>Code<input name="code" maxlength="12" value="${esc(record?.code || '')}" placeholder="GIG"></label>
-          <label>Short name<input name="abbreviation" maxlength="20" value="${esc(record?.abbreviation || '')}" placeholder="GIGM"></label>
-          <label>Phone<input name="phone" maxlength="32" value="${esc(record?.phone || '')}" placeholder="+234…"></label>
+          <label class="span-2">Company name<input name="name" required maxlength="90" value="${esc(record?.name || '')}" placeholder="Hudson Coachways"></label>
+          <label>Code<input name="code" maxlength="12" value="${esc(record?.code || '')}" placeholder="HUD"></label>
+          <label>Short name<input name="abbreviation" maxlength="20" value="${esc(record?.abbreviation || '')}" placeholder="HUD"></label>
+          <label>Phone<input name="phone" maxlength="32" value="${esc(record?.phone || '')}" placeholder="+1 (212) 555-0142"></label>
+          <label>Country code<select name="phoneCountry">
+            <option value="US" selected>United States (+1)</option>
+            <option value="GB">United Kingdom (+44)</option>
+          </select></label>
           <label>Email<input name="email" type="email" maxlength="120" value="${esc(record?.email || '')}"></label>
           <label class="span-2">Office address<input name="address" maxlength="160" value="${esc(record?.address || '')}"></label>
           <label>Website<input name="website" maxlength="120" value="${esc(record?.website || '')}" placeholder="example.com"></label>
@@ -555,7 +575,7 @@
         'Bus identification numbers and registration plates must be unique across the fleet.', `
         <div class="bus-form-grid">
           <label>Bus identification<input name="code" maxlength="20" value="${esc(record?.code || '')}" placeholder="BUS-101"></label>
-          <label>Vehicle registration<input name="registration" required maxlength="16" value="${esc(record?.registration || '')}" placeholder="LSD-482-XA"></label>
+          <label>Vehicle registration<input name="registration" required maxlength="16" value="${esc(record?.registration || '')}" placeholder="NY-4821-AB"></label>
           <label>Transport company<select name="companyId" required>${options(state.data.companies, record?.companyId, (company) => company.name)}</select></label>
           <label>Vehicle type<input name="type" maxlength="60" value="${esc(record?.type || '')}" placeholder="Mercedes-Benz Sprinter"></label>
           <label>Passenger capacity<input name="capacity" type="number" min="1" max="200" value="${esc(record?.capacity || 44)}"></label>
@@ -575,16 +595,16 @@
       return formShell('stop', record ? `Edit ${record.name}` : 'Add bus stop',
         'Click the map to set coordinates, or type them. Stops are assigned to routes in the route editor.', `
         <div class="bus-form-grid">
-          <label class="span-2">Stop name<input name="name" required maxlength="90" value="${esc(record?.name || '')}" placeholder="Lagos · Ojota Terminal"></label>
-          <label>Stop code<input name="code" maxlength="12" value="${esc(record?.code || '')}" placeholder="LOS-OJT"></label>
+          <label class="span-2">Stop name<input name="name" required maxlength="90" value="${esc(record?.name || '')}" placeholder="New York · Port Authority Terminal"></label>
+          <label>Stop code<input name="code" maxlength="12" value="${esc(record?.code || '')}" placeholder="NYC-PAB"></label>
           <label class="span-2">Address<input name="address" maxlength="160" value="${esc(record?.address || '')}"></label>
           <label>City<input name="city" maxlength="60" value="${esc(record?.city || '')}"></label>
-          <label>Latitude<input name="lat" type="number" step="0.000001" min="-90" max="90" value="${esc(record?.lat ?? 6.579)}" data-stop-lat></label>
-          <label>Longitude<input name="lng" type="number" step="0.000001" min="-180" max="180" value="${esc(record?.lng ?? 3.379)}" data-stop-lng></label>
+          <label>Latitude<input name="lat" type="number" step="0.000001" min="-90" max="90" value="${esc(record?.lat ?? 40.757)}" data-stop-lat></label>
+          <label>Longitude<input name="lng" type="number" step="0.000001" min="-180" max="180" value="${esc(record?.lng ?? -73.99)}" data-stop-lng></label>
           <label class="checkbox-line"><input type="checkbox" name="active"${record ? (record.active !== false ? ' checked' : '') : ' checked'}> Stop is active</label>
         </div>
         <h4 style="margin:14px 0 0">Coordinate picker</h4>
-        <div class="admin-map" id="stop-editor-map" data-lat="${esc(record?.lat ?? 6.579)}" data-lng="${esc(record?.lng ?? 3.379)}"></div>
+        <div class="admin-map" id="stop-editor-map" data-lat="${esc(record?.lat ?? 40.757)}" data-lng="${esc(record?.lng ?? -73.99)}"></div>
         <p class="map-hint">Click the map to move the pin. The latitude and longitude fields stay in sync.</p>`, record ? 'Save stop' : 'Add stop');
     }
 
@@ -596,8 +616,11 @@
       return formShell('route', record ? `Edit ${record.code}` : 'Create route',
         'Stops are visited in the order below. The polyline is the geometry the public map follows, so draw it along the actual road.', `
         <div class="bus-form-grid">
-          <label class="span-2">Route name<input name="name" required maxlength="90" value="${esc(record?.name || '')}" placeholder="Lagos — Ibadan Express"></label>
+          <label class="span-2">Route name<input name="name" required maxlength="90" value="${esc(record?.name || '')}" placeholder="New York — Boston Express"></label>
           <label>Route number<input name="code" maxlength="16" value="${esc(record?.code || '')}" placeholder="RT-101"></label>
+          <label>Time zone<select name="timezone">
+            ${TIMEZONE_CHOICES.map((zone) => `<option value="${esc(zone)}"${record?.timezone === zone ? ' selected' : ''}>${esc(zone)}</option>`).join('')}
+          </select></label>
           <label>Transport company<select name="companyId" required>${options(state.data.companies, record?.companyId, (company) => company.name)}</select></label>
           <label>Estimated duration (min)<input name="durationMin" type="number" min="10" max="2880" value="${esc(record?.durationMin || 120)}"></label>
           <label>Route distance (km)<input name="distanceKm" type="number" min="1" max="5000" value="${esc(record?.distanceKm || '')}"></label>
@@ -624,7 +647,7 @@
           </div>
           <div>
             <h4>Route geometry</h4>
-            <textarea data-route-path placeholder="6.579,3.379&#10;6.641,3.379" style="min-height:96px"></textarea>
+            <textarea data-route-path placeholder="40.757,-73.990&#10;41.0,-73.5" style="min-height:96px"></textarea>
             <div class="admin-map" id="route-editor-map" data-path=""></div>
             <p class="map-hint">Click the map to append points. One “lat,lng” pair per line.</p>
           </div>
@@ -636,23 +659,24 @@
     state.editor.id = journey?.id || null;
     const defaultCompanyId = journey?.companyId || state.data.companies[0]?.id;
     const buses = state.data.buses.filter((bus) => bus.companyId === defaultCompanyId);
-    const departure = journey ? lagosParts(journey.departureAt) : { date: '', time: '' };
-    const arrival = journey ? lagosParts(journey.arrivalAt) : { date: '', time: '' };
+    const journeyZone = routeOf(journey?.routeId || state.data.routes[0]?.id)?.timezone || 'Europe/London';
+    const departure = journey ? localParts(journey.departureAt, journeyZone) : { date: '', time: '' };
+    const arrival = journey ? localParts(journey.arrivalAt, journeyZone) : { date: '', time: '' };
     state.journeyStopTimes = journey
       ? (journey.stopTimes || []).map((entry) => {
-        const arr = lagosParts(entry.arrivalAt);
-        const dep = lagosParts(entry.departureAt);
+        const arr = localParts(entry.arrivalAt, journeyZone);
+        const dep = localParts(entry.departureAt, journeyZone);
         return { stopId: entry.stopId, arrivalDate: arr.date, arrivalTime: arr.time, departureDate: dep.date, departureTime: dep.time };
       })
       : null;
     return formShell('journey', journey ? `Edit ${journey.code}` : 'Publish a journey',
-      'Times are entered and displayed in Africa/Lagos (WAT, UTC+1). The bus is held at the departure terminal until the scheduled time.', `
+      'Times are entered and displayed in the route local time zone. The bus is held at the departure terminal until the scheduled time.', `
       <div class="bus-form-grid">
         <label>Transport company<select name="companyId" data-journey-company>${options(state.data.companies, defaultCompanyId, (company) => company.name)}</select></label>
         <label>Bus<select name="busId" data-journey-bus>${options(buses, journey?.busId, (bus) => `${bus.code} · ${bus.registration}`)}</select></label>
         <label>Route<select name="routeId" data-journey-route>${options(state.data.routes, journey?.routeId, (route) => `${route.code} · ${route.name}`)}</select></label>
-        <label>Departure location<input name="origin" maxlength="90" value="${esc(journey?.origin || '')}" data-journey-origin placeholder="Lagos · Ojota Terminal"></label>
-        <label>Destination<input name="destination" maxlength="90" value="${esc(journey?.destination || '')}" data-journey-destination placeholder="Ibadan · Challenge"></label>
+        <label>Departure location<input name="origin" maxlength="90" value="${esc(journey?.origin || '')}" data-journey-origin placeholder="New York · Port Authority Terminal"></label>
+        <label>Destination<input name="destination" maxlength="90" value="${esc(journey?.destination || '')}" data-journey-destination placeholder="Boston · South Station"></label>
         <label>Journey state<select name="status">
           <option value="scheduled"${!journey || journey.status === 'scheduled' ? ' selected' : ''}>Scheduled</option>
           <option value="delayed"${journey?.status === 'delayed' ? ' selected' : ''}>Delayed</option>
@@ -733,7 +757,7 @@
     if (!container) return;
     const latInput = form.querySelector('[data-stop-lat]');
     const lngInput = form.querySelector('[data-stop-lng]');
-    const start = [Number(container.dataset.lat) || 6.579, Number(container.dataset.lng) || 3.379];
+    const start = [Number(container.dataset.lat) || 40.757, Number(container.dataset.lng) || -73.99];
     const map = mapSetup(container, {
       zoom: 10,
       onClick: (lat, lng) => {
@@ -905,18 +929,20 @@
     return best;
   }
 
-  function lagosIso(date, time) {
+  function zonedIso(date, time, timeZone) {
     if (!date || !time) return null;
-    const stamp = new Date(`${date}T${time}:00+01:00`);
-    return Number.isNaN(stamp.getTime()) ? null : stamp.toISOString();
+    const stamp = new Date(`${date}T${time}:00Z`);
+    if (Number.isNaN(stamp.getTime())) return null;
+    return new Date(stamp.getTime() + zoneOffsetMs(timeZone, stamp)).toISOString();
   }
 
   function computeStopTimesFor(routeId, depDate, depTime, arrDate, arrTime) {
     const route = routeOf(routeId);
     if (!route) return [];
     const geometry = geometryForPath(route.path);
-    const departure = Date.parse(lagosIso(depDate, depTime));
-    const arrival = Date.parse(lagosIso(arrDate, arrTime));
+    const zone = route.timezone || 'Europe/London';
+    const departure = Date.parse(zonedIso(depDate, depTime, zone));
+    const arrival = Date.parse(zonedIso(arrDate, arrTime, zone));
     if (!geometry || !Number.isFinite(departure) || !Number.isFinite(arrival) || arrival <= departure) return [];
     const stops = (route.stopIds || []).map(stopOf).filter(Boolean);
     return stops.map((stop, index) => {
@@ -924,8 +950,8 @@
       const fraction = last ? 1 : (fractionOnPath(geometry, stop) ?? index / Math.max(1, stops.length - 1));
       const arrive = departure + (arrival - departure) * fraction;
       const depart = last ? arrive : Math.min(arrival, arrive + 3 * 60000);
-      const arrParts = lagosParts(new Date(arrive).toISOString());
-      const depParts = lagosParts(new Date(depart).toISOString());
+      const arrParts = localParts(new Date(arrive).toISOString(), zone);
+      const depParts = localParts(new Date(depart).toISOString(), zone);
       return {
         stopId: stop.id,
         arrivalDate: arrParts.date,
@@ -1048,6 +1074,15 @@
     const data = Object.fromEntries(new FormData(form));
     const type = form.dataset.form;
     if (type === 'company') {
+      if (data.phone) {
+        const phoneApi = window.AiroPackPhone;
+        if (phoneApi) {
+          const result = phoneApi.normalizePhone(data.phone, data.phoneCountry);
+          if (!result.valid) throw new Error(result.error);
+          data.phone = result.formatted;
+        }
+      }
+      delete data.phoneCountry;
       return { ...data, logo: state.images.company, active: form.elements.active?.checked === true };
     }
     if (type === 'bus') {

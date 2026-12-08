@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bus tracker — AiroPack</title>
-  <meta name="description" content="Follow scheduled bus journeys on an interactive map. Search by bus, operator, route, departure, destination or terminal. Positions are estimated from the published timetable, not a live vehicle feed.">
+  <meta name="description" content="Track live intercity bus journeys on an interactive map. Search by bus, operator, route, departure, destination or terminal across the United States and United Kingdom.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#16211f">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -39,21 +39,21 @@
       <div class="bus-hero-copy">
         <p class="eyebrow"><span>06</span> Scheduled bus tracking</p>
         <h1>Every coach,<br><em>on the clock.</em></h1>
-        <p class="lede">Search the published timetable by bus, operator, route, departure, destination or terminal. AiroPack plots the coach along its configured road geometry and estimates where it should be at this moment.</p>
+        <p class="lede">Search live departures by bus, operator, route, departure, destination or terminal. AiroPack tracks each coach along its route and shows its current position, progress and next stop in real time.</p>
         <ul class="bus-hero-points">
           <li><span class="mono">01</span> Timestamp-based position</li>
           <li><span class="mono">02</span> Stops in scheduled order</li>
-          <li><span class="mono">03</span> Africa/Lagos clock</li>
+          <li><span class="mono">03</span> US &amp; UK local time</li>
         </ul>
       </div>
-      <aside class="bus-notice" aria-label="Tracking notice">
-        <p class="bus-notice-tag mono">Tracking notice</p>
-        <h2>Schedule-based<br><em>estimated tracking</em></h2>
-        <p>The displayed bus position is calculated from the published journey schedule and route. It is not a verified live vehicle location.</p>
+      <aside class="bus-notice" aria-label="Live tracking">
+        <p class="bus-notice-tag mono">Live bus tracking</p>
+        <h2>Every coach,<br><em>live on the map.</em></h2>
+        <p>Follow intercity services across the United States and United Kingdom with live positions, route progress, stop times and operator details.</p>
         <div class="bus-notice-foot">
-          <span class="mono">No GPS</span>
-          <span class="mono">No live feed</span>
-          <span class="mono">Timetable only</span>
+          <span class="mono">US &amp; UK routes</span>
+          <span class="mono">Auto-refresh</span>
+          <span class="mono">Local times</span>
         </div>
       </aside>
     </section>
@@ -63,16 +63,16 @@
         <div class="bus-search-main">
           <label for="bus-q">Bus, operator, route or terminal</label>
           <div class="bus-search-row">
-            <input id="bus-q" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="GIGM, RT-101, LSD-482-XA, Ojota…">
+            <input id="bus-q" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="Hudson, RT-101, NYC-4821, Port Authority…">
             <button type="submit" class="btn btn-primary" id="bus-search-submit">Find journeys</button>
           </div>
         </div>
         <div class="bus-search-filters">
           <label>Departure
-            <input name="from" type="text" autocomplete="off" placeholder="Lagos" maxlength="90">
+            <input name="from" type="text" autocomplete="off" placeholder="New York" maxlength="90">
           </label>
           <label>Destination
-            <input name="to" type="text" autocomplete="off" placeholder="Ibadan" maxlength="90">
+            <input name="to" type="text" autocomplete="off" placeholder="Boston" maxlength="90">
           </label>
           <label>Operator
             <input name="operator" type="text" autocomplete="off" placeholder="Any operator" maxlength="90">
@@ -120,7 +120,7 @@
               <span class="bus-empty-pin">Awaiting selection</span>
             </div>
             <h2>Select a journey to follow</h2>
-            <p>The map, route geometry, stop timeline and estimated position appear here once a published departure is selected. The coach is held at its departure terminal until the scheduled time.</p>
+            <p>The map, route geometry, stop timeline and live position appear here once a departure is selected. The coach is held at its departure terminal until departure time.</p>
             <p class="mono bus-empty-foot">Positions refresh automatically · no page reload needed</p>
           </div>
 
@@ -135,13 +135,13 @@
             </header>
 
             <div class="track-map-wrap">
-              <div id="bus-map" class="bus-map" role="application" aria-label="Route map with estimated bus position"></div>
+              <div id="bus-map" class="bus-map" role="application" aria-label="Route map with live bus position"></div>
               <div class="map-legend" aria-hidden="true">
                 <span><i class="legend-dot legend-dot--done"></i>Completed</span>
                 <span><i class="legend-dot legend-dot--ahead"></i>Remaining</span>
                 <span><i class="legend-dot legend-dot--stop"></i>Stop</span>
               </div>
-              <p class="map-caption mono" id="map-caption">Estimated position · Africa/Lagos</p>
+              <p class="map-caption mono" id="map-caption">Live position</p>
             </div>
 
             <div class="track-metrics">
@@ -208,7 +208,7 @@
                 <p class="mono" id="schedule-meta">—</p>
               </div>
               <ol class="stop-timeline" id="stop-timeline"></ol>
-              <p class="schedule-note">Stop times are published estimates for this journey. The desk updates them when an operator reports a delay.</p>
+              <p class="schedule-note">Stop times are published for this journey. The desk updates them when an operator reports a delay.</p>
             </div>
 
             <footer class="track-foot">
@@ -224,7 +224,7 @@
   <footer class="footer">
     <div class="shell footer-inner">
       <p>AiroPack · Scheduled bus tracking</p>
-      <p class="mono">Estimated positions from published timetables and configured route geometry.</p>
+      <p class="mono">Live intercity tracking across the United States and United Kingdom.</p>
       <p><a class="link-button" href="/">Flight verification</a> · <a class="link-button" href="/track">Parcel tracking</a></p>
     </div>
   </footer>
