@@ -1993,6 +1993,7 @@ function createBusService({ pool, dataDirectory }) {
     const status = text(filters.status, 20).toLowerCase();
     const query = text(filters.q, 100).toLowerCase();
     const journeyMap = new Map((await store.list('journeys')).map((journey) => [journey.id, journey]));
+    const routeMap = new Map((await store.list('routes')).map((route) => [route.id, route]));
     const result = bookings.filter((booking) => {
       if (journeyId && booking.journeyId !== journeyId) return false;
       if (status && booking.paymentStatus !== status && booking.boardingStatus !== status) return false;
@@ -2005,7 +2006,7 @@ function createBusService({ pool, dataDirectory }) {
       const journey = journeyMap.get(booking.journeyId) || null;
       return {
         ...booking,
-        journey: journey ? { id: journey.id, code: journey.code, origin: journey.origin, destination: journey.destination, departureAt: journey.departureAt, arrivalAt: journey.arrivalAt } : null
+        journey: journey ? { id: journey.id, code: journey.code, origin: journey.origin, destination: journey.destination, departureAt: journey.departureAt, arrivalAt: journey.arrivalAt, timezone: routeMap.get(journey.routeId)?.timezone || 'Europe/London' } : null
       };
     });
     result.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));

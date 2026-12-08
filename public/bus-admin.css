@@ -542,3 +542,424 @@
   .bus-audit-list li { grid-template-columns: 1fr; gap: 3px; }
   .bus-desk-actions { width: 100%; }
 }
+
+/* ------------------------------------------------------------------ */
+/* Refined bus console — aligned with the public AiroPack desk         */
+/* ------------------------------------------------------------------ */
+
+.bus-desk {
+  margin-top: 54px;
+}
+
+.bus-desk-head {
+  align-items: flex-end;
+  padding-bottom: 18px;
+  border-bottom: 2px solid var(--ink);
+}
+
+.bus-desk-head .console-note {
+  max-width: 64ch;
+}
+
+.bus-desk-actions .btn {
+  white-space: nowrap;
+}
+
+.bus-admin-status {
+  margin: 18px 0 16px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--ink-faint);
+  background: var(--paper);
+  font-size: 0.66rem;
+  letter-spacing: 0.05em;
+}
+
+.bus-admin-status[data-state="error"] {
+  border-left-color: var(--signal);
+}
+
+.bus-admin-status[data-state="ok"] {
+  border-left-color: var(--teal);
+}
+
+.bus-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.bus-stat {
+  padding: 15px 16px 14px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--ink);
+  background: var(--paper);
+  box-shadow: 3px 3px 0 rgba(22, 33, 31, 0.08);
+}
+
+.bus-stat dt {
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  min-height: 24px;
+}
+
+.bus-stat dd {
+  margin-top: 6px;
+  font-family: var(--serif);
+  font-size: 34px;
+  font-weight: 400;
+  line-height: 0.95;
+}
+
+.bus-admin-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line-strong);
+  margin-bottom: 18px;
+  padding-bottom: 0;
+}
+
+.bus-admin-tab {
+  flex: none;
+  padding: 12px 16px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+}
+
+.bus-admin-tab.is-active {
+  border-color: var(--line-strong);
+  border-bottom: 2px solid var(--signal);
+  background: var(--paper);
+  box-shadow: none;
+}
+
+.bus-admin-toolbar {
+  gap: 12px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.bus-admin-toolbar label {
+  gap: 6px;
+  font-size: 9px;
+  letter-spacing: 0.1em;
+}
+
+.bus-admin-toolbar input,
+.bus-admin-toolbar select {
+  padding: 10px 12px;
+  border-color: var(--line-strong);
+  font-size: 14px;
+}
+
+.bus-admin-toolbar .grow {
+  flex: 1 1 260px;
+}
+
+.bus-table {
+  min-width: 940px;
+}
+
+.bus-table th {
+  padding: 11px 16px;
+  font-size: 9.5px;
+}
+
+.bus-table td {
+  padding: 14px 16px;
+  font-size: 13px;
+}
+
+.bus-table td small {
+  margin-top: 3px;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.bus-table .row-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  justify-content: stretch;
+  min-width: 184px;
+}
+
+.bus-table .row-actions .mini-button {
+  padding: 6px 7px;
+  text-align: center;
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+}
+
+.bus-pill {
+  padding: 3px 7px;
+  font-size: 8.5px;
+}
+
+.bus-progress-cell small {
+  font-size: 9.5px;
+}
+
+.bus-editor {
+  margin: 0 0 18px;
+  padding: 20px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--signal);
+  background: var(--paper);
+}
+
+.editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 4px;
+}
+
+.editor-head .records-title {
+  margin: 0;
+}
+
+.editor-head p {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+  text-transform: uppercase;
+}
+
+.editor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.editor-grid label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.editor-grid input,
+.editor-grid select,
+.editor-grid textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bone);
+  font-family: var(--sans);
+  font-size: 13.5px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink);
+}
+
+.editor-grid input:focus,
+.editor-grid select:focus,
+.editor-grid textarea:focus {
+  outline: 2px solid var(--signal);
+  outline-offset: 0;
+  border-color: var(--signal);
+  background: #fff;
+}
+
+.editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.primary-button {
+  padding: 10px 16px;
+  border: 1px solid var(--ink);
+  border-radius: var(--radius);
+  background: var(--signal);
+  color: var(--paper);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  box-shadow: 3px 3px 0 rgba(22, 33, 31, 0.85);
+}
+
+.primary-button:hover {
+  background: var(--signal-dark);
+}
+
+.bus-dialog {
+  width: min(760px, calc(100% - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid var(--ink);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: 10px 10px 0 rgba(22, 33, 31, 0.8);
+  overflow: auto;
+}
+
+.bus-dialog::backdrop {
+  background: rgba(22, 33, 31, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.bus-dialog .bus-editor {
+  margin: 0;
+  border: 0;
+  border-left: 0;
+}
+
+.bus-bookings-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0 0 18px;
+  border: 1px solid var(--line);
+  background: var(--line);
+}
+
+.bus-bookings-summary > div {
+  padding: 14px 16px;
+  background: var(--paper);
+}
+
+.bus-bookings-summary dt {
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.bus-bookings-summary dd {
+  margin-top: 4px;
+  font-family: var(--serif);
+  font-size: 27px;
+  line-height: 1;
+}
+
+.bus-bookings-summary .mono-note {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--ink-soft);
+}
+
+.bus-tab-note {
+  margin: -4px 0 16px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.bus-tab-note b {
+  color: var(--ink);
+}
+
+.bus-admin-placeholder {
+  padding: 30px 20px;
+  border: 1px dashed var(--line-strong);
+  background: rgba(251, 247, 239, 0.6);
+  font-size: 13px;
+}
+
+@media (max-width: 1000px) {
+  .bus-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .bus-bookings-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .editor-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 760px) {
+  .bus-desk-head { align-items: flex-start; }
+  .bus-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bus-admin-toolbar .grow { flex-basis: 100%; }
+  .bus-admin-toolbar .btn { margin-left: 0; }
+}
+
+@media (max-width: 560px) {
+  .bus-stats { grid-template-columns: 1fr 1fr; }
+  .bus-stat dd { font-size: 28px; }
+  .editor-grid { grid-template-columns: 1fr; }
+  .bus-bookings-summary { grid-template-columns: 1fr 1fr; }
+  .bus-table .row-actions { min-width: 160px; }
+}
+
+/* Company identity cells reused from the public tracker */
+.operator-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.operator-head > span:last-child {
+  display: grid;
+  min-width: 0;
+}
+
+.operator-logo {
+  display: grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--bone-deep);
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.operator-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Keep long journey codes and status labels readable in the tables */
+.bus-table th:first-child,
+.bus-table td:first-child {
+  min-width: 118px;
+}
+
+.bus-table td .cell-strong.mono {
+  white-space: nowrap;
+}
+
+.bus-table .bus-pill {
+  white-space: normal;
+  line-height: 1.35;
+  max-width: 210px;
+}
+
+.bus-table td .bus-pill[data-tone] {
+  text-align: center;
+}
+
+.bus-table .row-actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 222px;
+}
+
+@media (max-width: 560px) {
+  .bus-table .row-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-width: 170px;
+  }
+}

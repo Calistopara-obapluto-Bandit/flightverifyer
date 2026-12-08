@@ -1,0 +1,726 @@
+/* ------------------------------------------------------------------ */
+/* Public bus boarding pass and boarding status                        */
+/* ------------------------------------------------------------------ */
+
+.bus-public-body {
+  background-image:
+    radial-gradient(circle at 12% -4%, rgba(217, 72, 31, 0.08), transparent 40%),
+    radial-gradient(circle at 96% 10%, rgba(14, 90, 78, 0.08), transparent 36%),
+    repeating-linear-gradient(90deg, rgba(22, 33, 31, 0.022) 0 1px, transparent 1px 88px);
+}
+
+.bus-public-main {
+  padding-block: 28px 56px;
+}
+
+.bus-public-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.bus-public-toolbar .mono {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+/* Boarding pass ---------------------------------------------------- */
+
+.bus-pass {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 0 0 28px;
+}
+
+.bus-pass .dossier-masthead {
+  padding-block: 18px 24px;
+}
+
+.bus-pass-status {
+  display: grid;
+  justify-items: end;
+  gap: 12px;
+}
+
+.bus-pass .status-pill--pending {
+  border-color: var(--amber);
+  background: rgba(224, 169, 43, 0.12);
+  color: #7a5a10;
+}
+
+.bus-pass .status-pill--invalid {
+  border-color: var(--signal);
+  background: rgba(217, 72, 31, 0.08);
+  color: var(--signal-dark);
+}
+
+.bus-pass .meta-strip {
+  margin-bottom: 0;
+}
+
+.bus-operator-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 10px 0 4px;
+}
+
+.bus-operator-logo {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  background: var(--bone-deep);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.bus-operator-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bus-operator-brand .mono {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+
+.bus-route-card .endpoint-code {
+  font-size: clamp(44px, 5.6vw, 64px);
+}
+
+.bus-route-card .endpoint-meta {
+  gap: 2px;
+}
+
+.bus-route-card .route-mid svg {
+  width: 122px;
+  height: 32px;
+}
+
+.bus-pass .passenger {
+  margin-top: 0;
+}
+
+.bus-pass .passenger-head {
+  padding: 14px 18px;
+}
+
+.bus-pass .fare {
+  margin-top: 0;
+}
+
+.bus-pass .fare-notes {
+  margin-top: 10px;
+}
+
+.bus-verify {
+  display: grid;
+  grid-template-columns: 156px minmax(0, 1fr);
+  align-items: center;
+  gap: 24px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.bus-qr {
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid var(--line-strong);
+}
+
+.bus-qr img {
+  display: block;
+  width: 140px;
+  height: 140px;
+}
+
+.bus-verify h2 {
+  font-family: var(--serif);
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 400;
+  line-height: 1.05;
+}
+
+.bus-verify p {
+  margin-top: 8px;
+  max-width: 56ch;
+  font-size: 13.5px;
+  color: var(--ink-soft);
+}
+
+.bus-verify .mono {
+  margin-top: 10px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+  text-transform: uppercase;
+}
+
+.bus-barcode {
+  display: grid;
+  gap: 6px;
+}
+
+.bus-barcode__bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 28px;
+}
+
+.bus-barcode__bars span {
+  display: block;
+  background: var(--ink);
+}
+
+.bus-barcode .mono {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+}
+
+.bus-pass-message {
+  max-width: 720px;
+  margin: 52px auto;
+  padding: 28px;
+  border: 1px solid var(--ink);
+  border-left: 4px solid var(--signal);
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+
+.bus-pass-message h1 {
+  margin-top: 12px;
+  font-family: var(--serif);
+  font-size: clamp(34px, 5vw, 48px);
+  font-weight: 400;
+  line-height: 1;
+}
+
+.bus-pass-message p {
+  margin-top: 12px;
+  color: var(--ink-soft);
+}
+
+.bus-pass-message .btn {
+  margin-top: 18px;
+}
+
+/* Boarding status page --------------------------------------------- */
+
+.bus-status-main {
+  padding-block: 44px 72px;
+}
+
+.bus-status-hero {
+  max-width: 760px;
+}
+
+.bus-status-hero h1 {
+  margin: 16px 0 14px;
+  font-family: var(--serif);
+  font-size: clamp(42px, 6vw, 66px);
+  font-weight: 400;
+  line-height: 0.98;
+  letter-spacing: -0.025em;
+}
+
+.bus-status-hero h1 em {
+  font-style: italic;
+  color: var(--signal);
+}
+
+.bus-status-hero .lede {
+  max-width: 60ch;
+  color: var(--ink-soft);
+  font-size: 16px;
+}
+
+.bus-status-form {
+  max-width: 760px;
+  margin-top: 26px;
+  padding: 22px;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+}
+
+.bus-status-form label {
+  display: grid;
+  gap: 7px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.bus-status-form input {
+  width: 100%;
+  padding: 13px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bone);
+  font-family: var(--mono);
+  font-size: 18px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.bus-status-form input:focus {
+  outline: 2px solid var(--signal);
+  outline-offset: 0;
+  border-color: var(--signal);
+  background: #fff;
+}
+
+.bus-status-form .status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.bus-status-form .status-note {
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+
+.bus-status-result {
+  max-width: 760px;
+  margin-top: 24px;
+  padding: 24px;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  box-shadow: 5px 5px 0 rgba(22, 33, 31, 0.12);
+}
+
+.bus-status-result .result-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.bus-status-result h2 {
+  margin-top: 14px;
+  font-family: var(--serif);
+  font-size: clamp(30px, 4vw, 42px);
+  font-weight: 400;
+  line-height: 1.05;
+}
+
+.bus-status-result .result-route {
+  margin-top: 10px;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.bus-status-result .result-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1px;
+  margin-top: 18px;
+  border: 1px solid var(--line);
+  background: var(--line);
+}
+
+.bus-status-result .result-meta div {
+  padding: 12px 14px;
+  background: var(--paper);
+}
+
+.bus-status-result .result-meta dt {
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.bus-status-result .result-meta dd {
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.bus-status-result .result-privacy {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+
+.bus-status-result--invalid {
+  border-left: 4px solid var(--signal);
+}
+
+@media (max-width: 720px) {
+  .bus-pass-status {
+    justify-items: start;
+  }
+
+  .bus-route-card .route-main {
+    display: block;
+  }
+
+  .bus-route-card .route-mid {
+    display: none;
+  }
+
+  .bus-route-card .endpoint--arrival {
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px dashed var(--line);
+    text-align: left;
+  }
+
+  .bus-verify {
+    grid-template-columns: 1fr;
+  }
+
+  .bus-qr {
+    justify-self: start;
+  }
+}
+
+/* Print — full A4 dossier that matches flight and parcel documents - */
+
+@page {
+  size: A4;
+  margin: 8mm;
+}
+
+@media print {
+  .bus-public-body {
+    background: #fff;
+  }
+
+  .topbar,
+  .footer,
+  .skip-link,
+  .bus-public-toolbar,
+  .bus-pass .dossier-actions,
+  .bus-pass .no-print {
+    display: none !important;
+  }
+
+  .bus-public-main {
+    width: 100%;
+    padding: 0;
+  }
+
+  .bus-pass {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border-top: 2px solid #000;
+    animation: none;
+  }
+
+  .bus-pass .dossier-masthead {
+    padding-block: 8px 12px;
+  }
+
+  .bus-pass .eyebrow {
+    font-size: 8px;
+  }
+  .bus-pass .bus-operator-brand {
+    margin: 5px 0 2px;
+  }
+
+  .bus-pass .bus-operator-logo {
+    width: 20px;
+    height: 20px;
+    font-size: 7px;
+  }
+
+  .bus-pass .bus-operator-brand .mono {
+    font-size: 7px;
+  }
+
+
+  .bus-pass .dossier-title {
+    font-size: 34px;
+  }
+
+  .bus-pass .dossier-sub {
+    margin-top: 4px;
+    font-size: 8.5px;
+  }
+
+  .bus-pass .status-pill {
+    padding: 5px 9px;
+    border-color: #000;
+    background: #fff;
+    color: #000;
+    font-size: 8px;
+  }
+
+  .bus-pass .meta-strip {
+    border-color: #000;
+  }
+
+  .bus-pass .meta-strip div {
+    padding: 6px 8px;
+    background: #fff;
+  }
+
+  .bus-pass .meta-strip dt {
+    font-size: 6.5px;
+  }
+
+  .bus-pass .meta-strip dd {
+    font-size: 9.5px;
+  }
+
+  .bus-pass .block {
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 14px;
+    padding-block: 11px;
+    break-inside: avoid;
+  }
+
+  .bus-pass .block-label {
+    font-size: 7.5px;
+    line-height: 1.5;
+  }
+
+  .bus-pass .block-label b {
+    margin-bottom: 2px;
+    font-size: 21px;
+  }
+
+  .bus-pass .block h2 {
+    font-size: 21px;
+  }
+
+  .bus-pass .block-intro {
+    margin-top: 4px;
+    font-size: 10px;
+  }
+
+  .bus-pass .route {
+    margin-top: 8px;
+    padding: 12px;
+    border-color: #000;
+    box-shadow: none;
+  }
+
+  .bus-pass .route-top {
+    font-size: 8px;
+  }
+
+  .bus-pass .route-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    margin-top: 8px;
+    gap: 10px;
+  }
+
+  .bus-pass .route-mid {
+    display: grid;
+  }
+
+  .bus-pass .endpoint--arrival {
+    grid-column: auto;
+    grid-row: auto;
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+    text-align: right;
+  }
+
+  .bus-pass .route-mid {
+    grid-column: auto;
+    grid-row: auto;
+    padding-top: 8px;
+  }
+
+  .bus-pass .endpoint-code {
+    font-size: 36px;
+  }
+
+  .bus-pass .endpoint-city {
+    margin-top: 3px;
+    font-size: 10px;
+  }
+
+  .bus-pass .endpoint-airport,
+  .bus-pass .endpoint-meta {
+    font-size: 8px;
+  }
+
+  .bus-pass .route-mid {
+    min-width: 64px;
+    padding-top: 8px;
+  }
+
+  .bus-pass .route-mid svg {
+    width: 78px;
+    height: 22px;
+  }
+
+  .bus-pass .route-duration {
+    font-size: 7px;
+  }
+
+  .bus-pass .passenger-head {
+    padding: 8px 10px;
+  }
+
+  .bus-pass .passenger-name {
+    font-size: 18px;
+  }
+
+  .bus-pass .passenger-role {
+    font-size: 7px;
+  }
+
+  .bus-pass .passenger-grid div {
+    padding: 6px 9px;
+  }
+
+  .bus-pass .passenger-grid dt,
+  .bus-pass .bp-grid dt {
+    font-size: 6.5px;
+  }
+
+  .bus-pass .passenger-grid dd,
+  .bus-pass .bp-grid dd {
+    font-size: 9px;
+  }
+
+  .bus-pass .fare-row {
+    padding: 6px 9px;
+    font-size: 9.5px;
+  }
+
+  .bus-pass .fare-row span:last-child {
+    font-size: 9px;
+  }
+
+  .bus-pass .fare-total {
+    padding: 8px 10px;
+    background: #fff !important;
+    color: #000 !important;
+    border-top: 1px solid #000;
+  }
+
+  .bus-pass .fare-total span:first-child {
+    font-size: 7px;
+  }
+
+  .bus-pass .fare-total span:last-child {
+    font-size: 20px;
+  }
+
+  .bus-pass .fare-notes,
+  .bus-pass .bus-verify p,
+  .bus-pass .bus-verify .mono {
+    font-size: 7.5px;
+    line-height: 1.5;
+  }
+
+  .bus-pass .bus-verify {
+    grid-template-columns: 102px minmax(0, 1fr);
+    gap: 12px;
+    padding: 9px;
+    border-color: #000;
+    break-inside: avoid;
+  }
+
+  .bus-pass .bus-qr {
+    border-color: #000;
+  }
+
+  .bus-pass .bus-qr img {
+    width: 94px;
+    height: 94px;
+  }
+
+  .bus-pass .bus-verify h2 {
+    font-size: 18px;
+  }
+
+  .bus-pass .dossier-foot {
+    padding-top: 8px;
+    font-size: 7px;
+    color: #000;
+  }
+
+  .bus-pass .bus-barcode__bars {
+    height: 18px;
+  }
+  /* Keep the complete pass on one A4 sheet */
+  .bus-pass .dossier-masthead {
+    padding-block: 6px 8px;
+  }
+
+  .bus-pass .block {
+    padding-block: 7px;
+  }
+
+  .bus-pass .block h2 {
+    font-size: 19px;
+  }
+
+  .bus-pass .block-intro {
+    margin-top: 2px;
+  }
+
+  .bus-pass .route {
+    padding: 9px 10px;
+  }
+
+  .bus-pass .route-main {
+    margin-top: 6px;
+  }
+
+  .bus-pass .endpoint-code {
+    font-size: 32px;
+  }
+
+  .bus-pass .passenger-head {
+    padding: 7px 9px;
+  }
+
+  .bus-pass .passenger-grid div {
+    padding: 5px 8px;
+  }
+
+  .bus-pass .fare-row {
+    padding: 5px 9px;
+  }
+
+  .bus-pass .bus-verify {
+    padding: 7px;
+  }
+
+  .bus-pass .dossier-foot {
+    padding-top: 4px;
+  }
+
+}

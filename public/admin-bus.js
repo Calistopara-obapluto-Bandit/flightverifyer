@@ -156,16 +156,12 @@
     const cards = [
       ['Total buses', stats.totalBuses],
       ['Active buses', stats.activeBuses],
-      ['Available buses', stats.availableBuses],
-      ['Scheduled buses', stats.scheduledBuses],
       ['Transport companies', stats.totalCompanies],
       ['Total routes', stats.totalRoutes],
       ['Total bus stops', stats.totalStops],
       ['Active journeys', stats.activeJourneys, 'teal'],
       ['Delayed journeys', stats.delayedJourneys, 'amber'],
-      ['Completed journeys', stats.completedJourneys],
-      ['Upcoming journeys', stats.upcomingJourneys, 'signal'],
-      ['Cancelled journeys', stats.cancelledJourneys]
+      ['Cancelled journeys', stats.cancelledJourneys, 'signal']
     ];
     els.stats.innerHTML = cards.map(([label, value, tone]) => `
       <dl class="bus-stat"${tone ? ` data-tone="${tone}"` : ''}>
@@ -185,11 +181,12 @@
     else renderJourneys();
   }
 
-  function toolbar(extra, searchLabel, placeholder) {
+  function toolbar(extra, searchLabel, placeholder, showNew = true) {
+    const newLabel = state.tab === 'buses' ? 'bus' : state.tab === 'companies' ? 'company' : state.tab === 'routes' ? 'route' : state.tab === 'stops' ? 'stop' : 'journey';
     return `<div class="bus-admin-toolbar">
       <label class="grow">${esc(searchLabel)}<input type="search" data-bus-filter placeholder="${esc(placeholder)}" value="${esc(state.filter)}"></label>
       ${extra}
-      <button type="button" class="btn btn-primary btn-small" data-new="${esc(state.tab)}">New ${state.tab === 'buses' ? 'bus' : state.tab === 'companies' ? 'company' : state.tab === 'routes' ? 'route' : state.tab === 'stops' ? 'stop' : 'journey'}</button>
+      ${showNew ? `<button type="button" class="btn btn-primary btn-small" data-new="${esc(state.tab)}">New ${newLabel}</button>` : ''}
     </div>`;
   }
 
@@ -388,19 +385,40 @@
       const haystack = `${booking.reference} ${booking.passengerName} ${booking.seat} ${booking.journeyCode}`.toLowerCase();
       return haystack.includes(query);
     });
+    const activeBookings = bookings.filter((booking) => booking.cancelled !== true);
+    const paidBookings = activeBookings.filter((booking) => booking.paymentStatus === 'paid');
+    const boardedBookings = activeBookings.filter((booking) => booking.boardingStatus === 'boarded');
+    const collected = activeBookings.reduce((sum, booking) => (
+      booking.paymentStatus === 'paid' || booking.paymentStatus === 'partial'
+        ? sum + Number(booking.amountPaid || 0)
+        : sum
+    ), 0);
+    const outstanding = activeBookings.reduce((sum, booking) => (
+      booking.paymentStatus === 'pending' || booking.paymentStatus === 'partial'
+        ? sum + Math.max(0, Number(booking.ticketPrice || 0) - Number(booking.amountPaid || 0))
+        : sum
+    ), 0);
+    const currency = activeBookings[0]?.currency || 'USD';
+    const money = (value) => {
+      try {
+        return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 2 }).format(Number(value) || 0);
+      } catch {
+        return `${currency} ${Number(value || 0).toFixed(2)}`;
+      }
+    };
     const rowHtml = filtered.map((booking) => {
       const journey = booking.journey;
       const paymentTone = booking.paymentStatus === 'paid' ? 'teal' : booking.paymentStatus === 'partial' ? 'amber' : 'muted';
       const boardingTone = booking.boardingStatus === 'boarded' ? 'teal' : 'signal';
       return `<tr data-search="${esc(`${booking.reference} ${booking.passengerName} ${booking.seat}`.toLowerCase())}">
         <td><b class="cell-strong mono">${esc(booking.reference)}</b><small>${esc(booking.passengerName)}</small></td>
-        <td>${esc(journey ? `${journey.origin} → ${journey.destination}` : booking.journeyCode)}<small>${esc(journey ? localLabel(journey.departureAt, 'Europe/London') : '')}</small></td>
+        <td>${esc(journey ? `${journey.origin} → ${journey.destination}` : booking.journeyCode)}<small>${esc(journey ? localLabel(journey.departureAt, journey.timezone || 'Europe/London') : '')}</small></td>
         <td class="mono">${esc(booking.seat || '—')}</td>
         <td><span class="bus-pill" data-tone="${paymentTone}">${esc(booking.paymentStatus)}</span><small>${esc(booking.currency || 'USD')} ${Number(booking.amountPaid || 0).toFixed(2)} / ${Number(booking.ticketPrice || 0).toFixed(2)}</small></td>
         <td><span class="bus-pill" data-tone="${boardingTone}">${esc(booking.boardingStatus === 'boarded' ? 'Boarded' : 'Not boarded')}</span></td>
         <td><div class="row-actions">
-          <button type="button" class="mini-button" data-passenger-action="payment" data-id="${esc(booking.id)}">Payment</button>
-          <button type="button" class="mini-button" data-passenger-action="view" data-id="${esc(booking.id)}" data-token="${esc(booking.qrToken)}">View pass</button>
+          <button type="button" class="mini-button" data-passenger-action="payment" data-id="${esc(booking.id)}">Record payment</button>
+          <button type="button" class="mini-button" data-passenger-action="view" data-id="${esc(booking.id)}" data-token="${esc(booking.qrToken)}">Print pass</button>
           <button type="button" class="mini-button" data-passenger-action="board" data-id="${esc(booking.id)}"${booking.paymentStatus !== 'paid' || booking.boardingStatus === 'boarded' ? ' disabled' : ''}>Mark as Boarded</button>
           <button type="button" class="mini-button" data-passenger-action="correct" data-id="${esc(booking.id)}"${booking.boardingStatus !== 'boarded' ? ' disabled' : ''}>Correct</button>
           <button type="button" class="mini-button danger" data-passenger-action="cancel" data-id="${esc(booking.id)}">Cancel</button>
@@ -410,8 +428,18 @@
     const journeyOptions = (state.data?.journeys || []).map((journey) =>
       `<option value="${esc(journey.id)}">${esc(journey.code)} · ${esc(journey.origin)} → ${esc(journey.destination)}</option>`).join('');
     els.panel.innerHTML = `
-      <form id="booking-payment-form" class="bus-editor" style="margin-bottom:16px">
-        <div class="editor-head"><h3 class="records-title" style="font-size:1.05rem">New booking and payment</h3></div>
+      <dl class="bus-bookings-summary" aria-label="Passenger booking summary">
+        <div><dt>Total bookings</dt><dd>${nf(bookings.length)}<span class="mono-note">${nf(activeBookings.length)} active</span></dd></div>
+        <div><dt>Paid bookings</dt><dd>${nf(paidBookings.length)}<span class="mono-note">${nf(activeBookings.length - paidBookings.length)} awaiting payment</span></dd></div>
+        <div><dt>Passengers boarded</dt><dd>${nf(boardedBookings.length)}<span class="mono-note">${nf(Math.max(0, paidBookings.length - boardedBookings.length))} ready to board</span></dd></div>
+        <div><dt>Collected</dt><dd>${esc(money(collected))}<span class="mono-note">${esc(money(outstanding))} outstanding</span></dd></div>
+      </dl>
+      <form id="booking-payment-form" class="bus-editor">
+        <div class="editor-head">
+          <h3 class="records-title" style="font-size:1.05rem">New booking and payment</h3>
+          <p>Create the passenger record and confirm the payment</p>
+        </div>
+        <p class="bus-tab-note">A boarding pass is issued only after the payment status is set to <b>Paid</b>.</p>
         <div class="editor-grid">
           <label>Journey<select name="journeyId" required>${journeyOptions}</select></label>
           <label>Passenger name<input name="passengerName" required></label>
@@ -430,7 +458,7 @@
           <button type="submit" class="primary-button">Create booking and save payment</button>
         </div>
       </form>
-      ${toolbar('', 'Search passengers', 'Name, booking reference, seat…')}
+      ${toolbar('', 'Search passengers', 'Name, booking reference, seat…', false)}
       ${table(['Passenger / reference', 'Journey', 'Seat', 'Payment', 'Boarding', 'Actions'], rowHtml, 'No passenger bookings yet.')}
       <dialog id="payment-dialog" class="bus-dialog">
         <form id="payment-edit-form" class="bus-editor">
