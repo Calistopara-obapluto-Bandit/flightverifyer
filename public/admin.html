@@ -12,6 +12,7 @@
   <meta name="theme-color" content="#16211f">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/admin.css">
+  <link rel="stylesheet" href="/bus-admin.css">
 </head>
 <body class="admin-body">
   <header class="admin-bar">
@@ -77,6 +78,13 @@
           <div><dt>Destination reached</dt><dd id="stat-arrived">—</dd></div>
         </dl>
       </div>
+
+      <nav class="desk-jump" aria-label="Console sections">
+        <a href="#flight-desk">Flight records</a>
+        <a href="#parcel-desk">Parcel desk</a>
+        <a href="#bus-desk">Bus management</a>
+        <a href="#support-inbox">Support inbox</a>
+      </nav>
 
       <section class="issue-panel" id="issue-panel" hidden aria-live="polite">
         <div>
@@ -202,7 +210,7 @@
         </div>
       </form>
 
-      <section class="records">
+      <section class="records" id="flight-desk">
         <div class="records-head">
           <div>
             <p class="eyebrow"><span>02</span> Ledger</p>
@@ -341,9 +349,42 @@
           <p class="table-empty">Loading requests…</p>
         </div>
       </section>
+
+      <!-- Bus management -->
+      <section class="records bus-desk" id="bus-desk">
+        <div class="records-head bus-desk-head">
+          <div>
+            <p class="eyebrow"><span>05</span> Bus management</p>
+            <h2 class="records-title">Scheduled bus network</h2>
+            <p class="console-note">Register operators, buses, stops and routes, then publish journeys. Public positions are calculated from these timetables and the configured route coordinates.</p>
+          </div>
+          <div class="bus-desk-actions">
+            <a class="btn btn-ghost btn-small" href="/bus" target="_blank" rel="noopener">Open public tracker ↗</a>
+            <button type="button" class="btn btn-ghost btn-small" id="bus-admin-refresh">Refresh</button>
+          </div>
+        </div>
+
+        <p class="bus-admin-status" id="bus-admin-status" role="status" aria-live="polite">Loading the bus network…</p>
+
+        <div class="bus-stats" id="bus-stats" aria-label="Bus network statistics"></div>
+
+        <div class="bus-admin-tabs" role="tablist" aria-label="Bus management sections">
+          <button type="button" role="tab" class="bus-admin-tab is-active" data-bus-tab="journeys" aria-selected="true">Journeys</button>
+          <button type="button" role="tab" class="bus-admin-tab" data-bus-tab="companies" aria-selected="false">Companies</button>
+          <button type="button" role="tab" class="bus-admin-tab" data-bus-tab="buses" aria-selected="false">Buses</button>
+          <button type="button" role="tab" class="bus-admin-tab" data-bus-tab="routes" aria-selected="false">Routes</button>
+          <button type="button" role="tab" class="bus-admin-tab" data-bus-tab="stops" aria-selected="false">Stops</button>
+          <button type="button" role="tab" class="bus-admin-tab" data-bus-tab="activity" aria-selected="false">Activity</button>
+        </div>
+
+        <div class="bus-admin-panel" id="bus-admin-panel" role="tabpanel">
+          <p class="bus-admin-placeholder">Loading the bus network…</p>
+        </div>
+      </section>
     </section>
   </main>
 
+  <script src="/admin-bus.js" defer></script>
   <script src="/admin.js" defer></script>
 </body>
 </html>

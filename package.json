@@ -5,7 +5,8 @@
   "description": "Flight booking verification desk with live telemetry dossiers and a Neon Postgres ledger.",
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
-    "dev": "node --env-file-if-exists=.env --watch server.js"
+    "dev": "node --env-file-if-exists=.env --watch server.js",
+    "test": "node --test tests/*.test.js"
   },
   "engines": {
     "node": ">=22.9"

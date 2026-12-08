@@ -3,6 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const crypto = require('node:crypto');
 const { Pool } = require('pg');
+const { createBusService, installBusRoutes } = require('./bus');
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -856,8 +857,9 @@ function buildShipment(input, code) {
 /* ------------------------------------------------------------------ */
 
 app.disable('x-powered-by');
-// Parcel photos arrive as data URLs, so that one route gets a larger body.
+// Parcel photos and bus logos arrive as data URLs, so those routes get a larger body.
 app.use('/api/admin/shipments', express.json({ limit: '8mb' }));
+app.use('/api/admin/bus', express.json({ limit: '4mb' }));
 app.use(express.json({ limit: '64kb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1328,7 +1330,23 @@ app.delete('/api/admin/shipments/:code', requireAdmin, requireDatabase, asyncRou
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Bus tracking API                                                    */
+/* ------------------------------------------------------------------ */
+
+const busService = createBusService({ pool, dataDirectory });
+installBusRoutes(app, busService, { requireAdmin, asyncRoute });
+
 app.use(express.static(publicDirectory, { extensions: ['html'] }));
+
+// Public bus tracker. /bus opens the desk, /bus/:id resumes a published journey.
+app.get(['/bus', '/bus/'], (req, res) => {
+  res.sendFile(path.join(publicDirectory, 'bus.html'));
+});
+
+app.get('/bus/:id', (req, res) => {
+  res.sendFile(path.join(publicDirectory, 'bus.html'));
+});
 
 // Dedicated verification page; the client app renders the dossier for this path.
 app.get('/verify/:code', (req, res) => {
@@ -1497,12 +1515,22 @@ app.use((error, req, res, next) => {
   if (error.type === 'entity.too.large') {
     return res.status(413).json({ error: 'That upload is too large. Send fewer or smaller photos.' });
   }
+  // Bus validation throws errors that carry the HTTP status and safe message.
+  if (Number.isInteger(error.status) && error.status >= 400 && error.status < 500 && error.message) {
+    return res.status(error.status).json({ error: error.message });
+  }
   console.error(error);
   res.status(500).json({ error: 'The verification desk could not complete that request.' });
 });
 
-initWithRetry().then((ready) => {
+initWithRetry().then(async (ready) => {
   databaseReady = ready;
+  try {
+    await busService.init();
+    console.log(`[bus] scheduled tracking ready · storage: ${pool ? 'postgres' : 'data/bus.json'}`);
+  } catch (error) {
+    console.error('[bus] initialisation failed:', error.message);
+  }
   app.listen(port, () => {
     console.log(`AiroPack desk listening on http://localhost:${port}`);
     console.log(`[db] Neon Postgres ${ready ? 'connected' : 'NOT connected'}`);

@@ -1,0 +1,1775 @@
+'use strict';
+
+/*
+ * Scheduled bus tracking.
+ *
+ * Every position shown to a visitor is derived from the published journey
+ * schedule and the configured route geometry. Nothing here reads a GPS feed:
+ * the server returns a timestamp and a schedule, and the browser interpolates
+ * along the same distance-weighted polyline the server uses.
+ *
+ * Data lives in Postgres (bus_records) when DATABASE_URL is configured, and in
+ * data/bus.json otherwise so the desk runs locally without a database.
+ */
+
+const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+const LAGOS_ZONE = 'Africa/Lagos';
+const LAGOS_OFFSET = '+01:00';
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+const OPERATING_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const COMPANY_ID = /^cmp_[a-z0-9]{6,20}$/;
+const BUS_ID = /^bus_[a-z0-9]{6,20}$/;
+const ROUTE_ID = /^rte_[a-z0-9]{6,20}$/;
+const STOP_ID = /^stp_[a-z0-9]{6,20}$/;
+const JOURNEY_ID = /^jrn_[a-z0-9]{6,20}$/;
+const IMAGE_DATA_URL = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_IMAGE_CHARS = 700_000;
+
+const text = (value, max = 120) => String(value ?? '')
+  .replace(/[\u0000-\u001f\u007f]/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .slice(0, max);
+
+const upper = (value, max = 24) => text(value, max).toUpperCase();
+const decimal = (value, fallback = 0) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : fallback;
+};
+const integer = (value, fallback, min, max) => {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+};
+const flag = (value, fallback = false) => {
+  if (value === undefined || value === null || value === '') return fallback;
+  return value === true || value === 'true' || value === 'on' || value === 1 || value === '1';
+};
+
+function newId(prefix) {
+  return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function lagosToIso(dateValue, timeValue) {
+  const date = String(dateValue || '').trim();
+  const time = String(timeValue || '').trim();
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec(time);
+  if (!dateMatch || !timeMatch) return null;
+  const stamp = new Date(`${date}T${time}:00${LAGOS_OFFSET}`);
+  if (Number.isNaN(stamp.getTime())) return null;
+  return stamp.toISOString();
+}
+
+function isoOrNull(value) {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+function lagosDate(value) {
+  const instant = typeof value === 'number' ? new Date(value) : new Date(value);
+  if (Number.isNaN(instant.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: LAGOS_ZONE, year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(instant);
+  const bag = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${bag.year}-${bag.month}-${bag.day}`;
+}
+
+function lagosTime(value) {
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) return '';
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: LAGOS_ZONE, hour: '2-digit', minute: '2-digit', hour12: false
+  }).format(instant);
+}
+
+function formatLagos(value, options = {}) {
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) return '—';
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: LAGOS_ZONE,
+    weekday: options.weekday === false ? undefined : 'short',
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).format(instant);
+}
+
+/* ------------------------------------------------------------------ */
+/* Storage                                                             */
+/* ------------------------------------------------------------------ */
+
+// Serialises writes for the JSON store so two admin saves cannot interleave.
+function createJsonStore(file) {
+  let queue = Promise.resolve();
+  const read = async () => {
+    try {
+      const content = await fs.readFile(file, 'utf8');
+      const parsed = JSON.parse(content);
+      return {
+        companies: [], buses: [], routes: [], stops: [], journeys: [], audit: [],
+        ...parsed
+      };
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        return { companies: [], buses: [], routes: [], stops: [], journeys: [], audit: [] };
+      }
+      throw error;
+    }
+  };
+  const write = async (state) => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const temporary = `${file}.tmp`;
+    await fs.writeFile(temporary, JSON.stringify(state, null, 2));
+    await fs.rename(temporary, file);
+  };
+  const serial = (work) => {
+    const run = queue.then(async () => {
+      const state = await read();
+      const result = await work(state);
+      await write(state);
+      return result;
+    });
+    queue = run.catch(() => {});
+    return run;
+  };
+
+  return {
+    async list(collection) {
+      const state = await read();
+      return (state[collection] || []).slice();
+    },
+    async put(collection, record) {
+      return serial((state) => {
+        state[collection] = state[collection] || [];
+        const index = state[collection].findIndex((item) => item.id === record.id);
+        if (index >= 0) state[collection][index] = record;
+        else state[collection].push(record);
+        return record;
+      });
+    },
+    async remove(collection, id) {
+      return serial((state) => {
+        state[collection] = (state[collection] || []).filter((item) => item.id !== id);
+      });
+    },
+    async replace(collection, records) {
+      return serial((state) => {
+        state[collection] = records;
+      });
+    }
+  };
+}
+
+function createPostgresStore(pool) {
+  return {
+    async list(collection) {
+      const { rows } = await pool.query(
+        'SELECT payload FROM bus_records WHERE collection = $1 ORDER BY created_at ASC',
+        [collection]
+      );
+      return rows.map((row) => row.payload);
+    },
+    async put(collection, record) {
+      await pool.query(
+        `INSERT INTO bus_records (collection, id, payload, created_at, updated_at)
+         VALUES ($1, $2, $3::jsonb, $4, $5)
+         ON CONFLICT (collection, id)
+         DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
+        [collection, record.id, JSON.stringify(record), record.createdAt || new Date().toISOString(), record.updatedAt || new Date().toISOString()]
+      );
+      return record;
+    },
+    async remove(collection, id) {
+      await pool.query('DELETE FROM bus_records WHERE collection = $1 AND id = $2', [collection, id]);
+    },
+    async replace(collection, records) {
+      for (const record of records) await this.put(collection, record);
+    }
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Geometry helpers                                                    */
+/* ------------------------------------------------------------------ */
+
+const EARTH_KM = 6371.0088;
+const toRad = (degrees) => (degrees * Math.PI) / 180;
+
+function distanceKm(from, to) {
+  const dLat = toRad(to[0] - from[0]);
+  const dLon = toRad(to[1] - from[1]);
+  const a = Math.sin(dLat / 2) ** 2
+    + Math.cos(toRad(from[0])) * Math.cos(toRad(to[0])) * Math.sin(dLon / 2) ** 2;
+  return EARTH_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function bearingBetween(from, to) {
+  const dLng = toRad(to[1] - from[1]);
+  const y = Math.sin(dLng) * Math.cos(toRad(to[0]));
+  const x = Math.cos(toRad(from[0])) * Math.sin(toRad(to[0]))
+    - Math.sin(toRad(from[0])) * Math.cos(toRad(to[0])) * Math.cos(dLng);
+  return Math.round(((Math.atan2(y, x) * 180) / Math.PI + 360) % 360);
+}
+
+function validPoint(value) {
+  if (!Array.isArray(value) || value.length < 2) return null;
+  const lat = Number(value[0]);
+  const lng = Number(value[1]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return [Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6];
+}
+
+function buildGeometry(route) {
+  const points = (Array.isArray(route?.path) ? route.path : [])
+    .map(validPoint)
+    .filter(Boolean);
+  if (points.length < 2) return null;
+  const cumulative = [0];
+  let totalKm = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    totalKm += distanceKm(points[index - 1], points[index]);
+    cumulative.push(totalKm);
+  }
+  if (!(totalKm > 0.05)) return null;
+  return { points, cumulative, totalKm };
+}
+
+function positionAtKm(geometry, targetKm) {
+  const { points, cumulative, totalKm } = geometry;
+  const target = Math.min(totalKm, Math.max(0, targetKm));
+  let index = 1;
+  while (index < points.length && cumulative[index] < target) index += 1;
+  if (index >= points.length) {
+    const last = points[points.length - 1];
+    return {
+      lat: last[0],
+      lng: last[1],
+      bearing: bearingBetween(points[points.length - 2], last)
+    };
+  }
+  const start = points[index - 1];
+  const end = points[index];
+  const span = cumulative[index] - cumulative[index - 1];
+  const ratio = span > 0 ? (target - cumulative[index - 1]) / span : 0;
+  return {
+    lat: Math.round((start[0] + (end[0] - start[0]) * ratio) * 1e6) / 1e6,
+    lng: Math.round((start[1] + (end[1] - start[1]) * ratio) * 1e6) / 1e6,
+    bearing: bearingBetween(start, end)
+  };
+}
+
+// Fraction along the polyline closest to a stop's coordinates.
+function fractionForPoint(geometry, point) {
+  if (!geometry || !point) return null;
+  const scale = Math.cos(toRad(point[0]));
+  let bestFraction = 0;
+  let bestDistance = Infinity;
+  for (let index = 1; index < geometry.points.length; index += 1) {
+    const start = geometry.points[index - 1];
+    const end = geometry.points[index];
+    const ax = start[1] * scale;
+    const ay = start[0];
+    const bx = end[1] * scale;
+    const by = end[0];
+    const px = point[1] * scale;
+    const py = point[0];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lengthSquared = dx * dx + dy * dy;
+    let ratio = lengthSquared > 0 ? ((px - ax) * dx + (py - ay) * dy) / lengthSquared : 0;
+    ratio = Math.min(1, Math.max(0, ratio));
+    const x = ax + dx * ratio;
+    const y = ay + dy * ratio;
+    const distance = Math.hypot(x - px, y - py);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      const segmentKm = geometry.cumulative[index] - geometry.cumulative[index - 1];
+      bestFraction = (geometry.cumulative[index - 1] + segmentKm * ratio) / geometry.totalKm;
+    }
+  }
+  return bestFraction;
+}
+
+/* ------------------------------------------------------------------ */
+/* Schedule calculations                                               */
+/* ------------------------------------------------------------------ */
+
+function scheduleStatusLabel(state) {
+  if (state.status === 'cancelled') return 'CANCELLED';
+  if (state.status === 'invalid') return 'SCHEDULE UNAVAILABLE';
+  if (state.status === 'completed') {
+    return state.confirmed ? 'ARRIVAL CONFIRMED' : 'SCHEDULE COMPLETE · AWAITING CONFIRMATION';
+  }
+  if (state.status === 'in_transit') return state.delayed ? 'IN TRANSIT · DELAYED' : 'IN TRANSIT';
+  return state.delayed ? 'SCHEDULED · DELAYED' : 'SCHEDULED';
+}
+
+function stopScheduleFor(journey, route, stops) {
+  const byId = new Map(stops.map((stop) => [stop.id, stop]));
+  const ordered = (route.stopIds || []).map((id) => byId.get(id)).filter(Boolean);
+  const stored = new Map((journey.stopTimes || []).map((entry) => [entry.stopId, entry]));
+  return ordered.map((stop) => {
+    const entry = stored.get(stop.id) || {};
+    return {
+      stop,
+      arrivalAt: isoOrNull(entry.arrivalAt),
+      departureAt: isoOrNull(entry.departureAt)
+    };
+  });
+}
+
+function computeJourneyState({ journey, company, bus, route, stops = [], now = Date.now() }) {
+  const geometry = buildGeometry(route);
+  const departureMs = Date.parse(journey.departureAt);
+  const arrivalMs = Date.parse(journey.arrivalAt);
+  const base = {
+    id: journey.id,
+    code: journey.code,
+    companyId: journey.companyId,
+    busId: journey.busId,
+    routeId: journey.routeId,
+    origin: journey.origin,
+    destination: journey.destination,
+    departureAt: journey.departureAt,
+    arrivalAt: journey.arrivalAt,
+    scheduledArrivalAt: journey.scheduledArrivalAt || journey.arrivalAt,
+    publicVisible: journey.publicVisible !== false,
+    confirmed: Boolean(journey.confirmedArrivalAt),
+    confirmedArrivalAt: journey.confirmedArrivalAt || null,
+    delayMinutes: Number(journey.delayMinutes) || 0,
+    delayReason: journey.delayReason || '',
+    delayed: Boolean(journey.delayed) || Number(journey.delayMinutes) > 0,
+    company: company ? {
+      id: company.id, name: company.name, code: company.code, logo: company.logo || '',
+      phone: company.phone || '', email: company.email || '', address: company.address || '',
+      website: company.website || '', active: company.active !== false
+    } : null,
+    bus: bus ? {
+      id: bus.id, code: bus.code, registration: bus.registration, type: bus.type,
+      capacity: bus.capacity, image: bus.image || '', availability: bus.availability,
+      active: bus.active !== false
+    } : null,
+    route: route ? {
+      id: route.id, code: route.code, name: route.name,
+      distanceKm: route.distanceKm, durationMin: route.durationMin,
+      operatingDays: route.operatingDays || [], operatingStart: route.operatingStart,
+      operatingEnd: route.operatingEnd
+    } : null,
+    serverTime: new Date(now).toISOString()
+  };
+
+  if (!geometry || !Number.isFinite(departureMs) || !Number.isFinite(arrivalMs) || arrivalMs <= departureMs) {
+    return {
+      ...base,
+      valid: false,
+      status: journey.status === 'cancelled' ? 'cancelled' : 'invalid',
+      statusLabel: journey.status === 'cancelled' ? 'CANCELLED' : 'SCHEDULE UNAVAILABLE',
+      progress: 0,
+      progressPct: 0,
+      position: geometry ? { lat: geometry.points[0][0], lng: geometry.points[0][1], bearing: 0 } : null,
+      path: geometry ? geometry.points : [],
+      stops: [],
+      completedStops: [],
+      nextStop: null,
+      remainingMinutes: null,
+      distanceTotalKm: geometry ? Math.round(geometry.totalKm) : 0,
+      distanceTravelledKm: 0,
+      stage: 'This journey does not have a usable route or schedule.'
+    };
+  }
+
+  const cancelled = journey.status === 'cancelled';
+  const explicitlyCompleted = journey.status === 'completed' || Boolean(journey.confirmedArrivalAt);
+  let status;
+  if (cancelled) status = 'cancelled';
+  else if (explicitlyCompleted) status = 'completed';
+  else if (now >= arrivalMs) status = 'completed';
+  else if (now >= departureMs) status = 'in_transit';
+  else status = 'scheduled';
+
+  const progress = cancelled ? 0 : Math.min(1, Math.max(0, (now - departureMs) / (arrivalMs - departureMs)));
+  const travelledKm = geometry.totalKm * progress;
+  const position = positionAtKm(geometry, travelledKm);
+
+  const schedule = stopScheduleFor(journey, route, stops).map((entry, index) => {
+    const arrival = Date.parse(entry.arrivalAt);
+    const departure = Date.parse(entry.departureAt);
+    let stopStatus = 'upcoming';
+    if (status === 'completed') stopStatus = 'completed';
+    else if (Number.isFinite(departure) && now >= departure) stopStatus = 'completed';
+    else if (Number.isFinite(arrival) && now >= arrival) stopStatus = 'current';
+    const fraction = fractionForPoint(geometry, [entry.stop.lat, entry.stop.lng]);
+    return {
+      id: entry.stop.id,
+      sequence: index + 1,
+      name: entry.stop.name,
+      code: entry.stop.code,
+      address: entry.stop.address,
+      city: entry.stop.city,
+      lat: entry.stop.lat,
+      lng: entry.stop.lng,
+      arrivalAt: entry.arrivalAt,
+      departureAt: entry.departureAt,
+      status: stopStatus,
+      fraction,
+      distanceFromStartKm: fraction === null ? null : Math.round(geometry.totalKm * fraction * 10) / 10
+    };
+  });
+
+  const upcoming = schedule.find((stop) => {
+    const anchor = Date.parse(stop.arrivalAt || stop.departureAt);
+    return Number.isFinite(anchor) && anchor > now;
+  }) || null;
+  const completedStops = schedule.filter((stop) => stop.status === 'completed');
+  const remainingMinutes = Math.max(0, Math.ceil((arrivalMs - now) / MINUTE));
+  const nextStop = cancelled ? null : upcoming;
+  let stage;
+  if (cancelled) stage = 'This journey was cancelled by the operator.';
+  else if (status === 'scheduled') stage = `Awaiting departure from ${journey.origin}`;
+  else if (status === 'completed') {
+    stage = base.confirmed
+      ? `Arrival confirmed at ${journey.destination}`
+      : `Scheduled arrival time at ${journey.destination} has passed`;
+  } else if (nextStop) stage = `En route to ${nextStop.name}`;
+  else stage = `Approaching ${journey.destination}`;
+
+  const state = {
+    ...base,
+    valid: true,
+    status,
+    statusLabel: '',
+    progress: Math.round(progress * 10000) / 10000,
+    progressPct: Math.round(progress * 1000) / 10,
+    position,
+    path: geometry.points,
+    stops: schedule,
+    completedStops,
+    nextStop,
+    remainingMinutes,
+    distanceTotalKm: Math.round(geometry.totalKm * 10) / 10,
+    distanceTravelledKm: Math.round(travelledKm * 10) / 10,
+    stage
+  };
+  state.statusLabel = scheduleStatusLabel(state);
+  return state;
+}
+
+function journeySummary(state) {
+  return {
+    id: state.id,
+    code: state.code,
+    companyId: state.companyId,
+    companyName: state.company?.name || '—',
+    companyLogo: state.company?.logo || '',
+    busId: state.busId,
+    busCode: state.bus?.code || '—',
+    registration: state.bus?.registration || '—',
+    vehicleType: state.bus?.type || '',
+    capacity: state.bus?.capacity || null,
+    routeId: state.routeId,
+    routeCode: state.route?.code || '',
+    routeName: state.route?.name || '',
+    origin: state.origin,
+    destination: state.destination,
+    departureAt: state.departureAt,
+    arrivalAt: state.arrivalAt,
+    scheduledArrivalAt: state.scheduledArrivalAt,
+    status: state.status,
+    statusLabel: state.statusLabel,
+    delayed: state.delayed,
+    delayMinutes: state.delayMinutes,
+    progressPct: state.progressPct,
+    position: state.position,
+    nextStopName: state.nextStop?.name || null,
+    nextStopAt: state.nextStop?.arrivalAt || null,
+    remainingMinutes: state.remainingMinutes,
+    confirmed: state.confirmed,
+    distanceTotalKm: state.distanceTotalKm,
+    publicVisible: state.publicVisible
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Validation helpers                                                  */
+/* ------------------------------------------------------------------ */
+
+function validatePoint(lat, lng) {
+  const latitude = Number(lat);
+  const longitude = Number(lng);
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) return 'Latitude must be between -90 and 90.';
+  if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) return 'Longitude must be between -180 and 180.';
+  return null;
+}
+
+function cleanPath(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map(validPoint).filter(Boolean);
+}
+
+function cleanOperatingDays(value) {
+  const list = Array.isArray(value) ? value : String(value || '').split(',');
+  const days = list.map((day) => upper(day, 3)).filter((day) => OPERATING_DAYS.includes(day));
+  return [...new Set(days)];
+}
+
+function normaliseClock(value, fallback = '06:00') {
+  const match = /^(\d{2}):(\d{2})$/.exec(String(value || ''));
+  if (!match) return fallback;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return fallback;
+  return `${match[1]}:${match[2]}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Seed data                                                           */
+/* ------------------------------------------------------------------ */
+
+const SEED_STOPS = [
+  ['Lagos · Ojota Terminal', 'LOS-OJT', 'Ojota Bus Terminal, Lagos', 'Lagos', 6.579, 3.379],
+  ['Berger Interchange', 'LOS-BRG', 'Berger Bus Stop, Lagos-Ibadan Expressway', 'Lagos', 6.641, 3.379],
+  ['Sagamu Terminal', 'OGN-SGM', 'Sagamu Interchange, Ogun State', 'Sagamu', 6.835, 3.641],
+  ['Ibadan · Challenge', 'OYO-CHL', 'Challenge Bus Terminal, Ibadan', 'Ibadan', 7.35, 3.88],
+  ['Ilorin Terminal', 'KWR-ILR', 'Post Office Bus Terminal, Ilorin', 'Ilorin', 8.5, 4.55],
+  ['Lokoja Terminal', 'KOG-LKJ', 'Ganaja Road, Lokoja', 'Lokoja', 7.8, 6.74],
+  ['Suleja Terminal', 'NGR-SLJ', 'Suleja Motor Park, Niger State', 'Suleja', 9.18, 7.18],
+  ['Abuja · Utako', 'FCT-UTK', 'Utako Bus Terminal, Abuja', 'Abuja', 9.07, 7.46],
+  ['Zuba Terminal', 'FCT-ZBA', 'Zuba Motor Park, Abuja', 'Abuja', 9.053, 7.105],
+  ['Kaduna · Television', 'KDN-TVG', 'Television Bus Stop, Kaduna', 'Kaduna', 10.52, 7.44],
+  ['Benin City · Ring Road', 'EDO-RRD', 'Ring Road Bus Station, Benin City', 'Benin City', 6.335, 5.604],
+  ['Asaba Terminal', 'DTA-ASB', 'Asaba Central Motor Park', 'Asaba', 6.198, 6.727],
+  ['Onitsha Terminal', 'ANA-ONT', 'Upper Iweka, Onitsha', 'Onitsha', 6.14, 6.79],
+  ['Enugu · Holy Ghost', 'ENU-HGP', 'Holy Ghost Bus Terminal, Enugu', 'Enugu', 6.44, 7.5]
+];
+
+const SEED_ROUTES = [
+  {
+    code: 'RT-101', name: 'Lagos — Ibadan Express', stopCodes: ['LOS-OJT', 'LOS-BRG', 'OGN-SGM', 'OYO-CHL'],
+    durationMin: 120, distanceKm: 130, companyCode: 'GIG',
+    path: [[6.579, 3.379], [6.641, 3.379], [6.696, 3.393], [6.752, 3.437], [6.811, 3.48], [6.835, 3.641], [7.02, 3.78], [7.2, 3.86], [7.35, 3.88]]
+  },
+  {
+    code: 'RT-204', name: 'Lagos — Abuja Coastal Highway', stopCodes: ['LOS-OJT', 'OYO-CHL', 'KWR-ILR', 'KOG-LKJ', 'FCT-UTK'],
+    durationMin: 660, distanceKm: 750, companyCode: 'CHS',
+    path: [[6.579, 3.379], [6.72, 3.43], [6.835, 3.641], [7.35, 3.88], [8.0, 4.2], [8.5, 4.55], [8.75, 5.2], [8.2, 6.1], [7.8, 6.74], [8.4, 7.0], [9.0, 7.4], [9.18, 7.18], [9.07, 7.46]]
+  },
+  {
+    code: 'RT-310', name: 'Abuja — Kaduna Corridor', stopCodes: ['FCT-UTK', 'FCT-ZBA', 'KDN-TVG'],
+    durationMin: 180, distanceKm: 220, companyCode: 'ABC',
+    path: [[9.07, 7.46], [9.06, 7.3], [9.053, 7.105], [9.4, 7.2], [9.8, 7.3], [10.2, 7.38], [10.52, 7.44]]
+  },
+  {
+    code: 'RT-412', name: 'Lagos — Onitsha Eastern Link', stopCodes: ['LOS-OJT', 'EDO-RRD', 'DTA-ASB', 'ANA-ONT'],
+    durationMin: 420, distanceKm: 460, companyCode: 'GIG',
+    path: [[6.579, 3.379], [6.5, 4.0], [6.35, 4.8], [6.32, 5.2], [6.335, 5.604], [6.25, 6.2], [6.198, 6.727], [6.14, 6.79]]
+  }
+];
+
+function seedLibrary() {
+  const now = new Date().toISOString();
+  const companies = [
+    ['GIG', 'God Is Good Motors', 'GIGM', '+234 700 444 4663', 'care@gigm.com.ng', '120 Ikorodu Road, Ojota, Lagos', 'gigm.com.ng'],
+    ['CHS', 'Chisco Transport', 'CHISCO', '+234 803 300 0300', 'support@chiscotransport.com', 'Plot 6, Ojota Interchange, Lagos', 'chiscotransport.com'],
+    ['ABC', 'ABC Transport', 'ABC', '+234 700 222 3333', 'reservations@abctransport.com', 'KM 5, Aba Road, Port Harcourt', 'abctransport.com']
+  ].map(([code, name, abbreviation, phone, email, address, website]) => ({
+    id: newId('cmp'),
+    code,
+    name,
+    abbreviation,
+    phone,
+    email,
+    address,
+    website,
+    logo: '',
+    active: true,
+    createdAt: now,
+    updatedAt: now
+  }));
+
+  const stops = SEED_STOPS.map(([name, code, address, city, lat, lng]) => ({
+    id: newId('stp'),
+    name,
+    code,
+    address,
+    city,
+    lat,
+    lng,
+    active: true,
+    createdAt: now,
+    updatedAt: now
+  }));
+  const stopByCode = new Map(stops.map((stop) => [stop.code, stop]));
+
+  const routes = SEED_ROUTES.map((route) => {
+    const company = companies.find((entry) => entry.code === route.companyCode);
+    const ordered = route.stopCodes.map((code) => stopByCode.get(code)).filter(Boolean);
+    return {
+      id: newId('rte'),
+      code: route.code,
+      name: route.name,
+      companyId: company.id,
+      stopIds: ordered.map((stop) => stop.id),
+      path: route.path,
+      distanceKm: route.distanceKm,
+      durationMin: route.durationMin,
+      operatingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+      operatingStart: '06:00',
+      operatingEnd: '23:30',
+      active: true,
+      notes: '',
+      createdAt: now,
+      updatedAt: now
+    };
+  });
+
+  const buses = [
+    ['BUS-101', 'LSD-482-XA', 'GIG', 'Toyota Hiace · Executive', 14, 'available'],
+    ['BUS-102', 'KJA-771-YB', 'GIG', 'Mercedes-Benz Sprinter', 18, 'available'],
+    ['BUS-204', 'LAG-918-KJ', 'CHS', 'MAN Lion Coach', 52, 'in_service'],
+    ['BUS-310', 'ABJ-330-AA', 'ABC', 'Yutong ZK6122', 49, 'available'],
+    ['BUS-412', 'ENU-207-EN', 'GIG', 'Toyota Coaster', 30, 'maintenance'],
+    ['BUS-205', 'LSD-554-CH', 'CHS', 'Marcopolo Viaggio', 44, 'available']
+  ].map(([code, registration, companyCode, type, capacity, availability]) => ({
+    id: newId('bus'),
+    code,
+    registration,
+    companyId: companies.find((entry) => entry.code === companyCode).id,
+    type,
+    capacity,
+    image: '',
+    availability,
+    active: true,
+    notes: '',
+    createdAt: now,
+    updatedAt: now
+  }));
+
+  const routeByCode = new Map(routes.map((route) => [route.code, route]));
+  const journeySeed = [
+    { route: 'RT-101', bus: 'BUS-101', date: lagosDate(Date.now() - 50 * MINUTE - 60 * MINUTE), dep: lagosTime(Date.now() - 50 * MINUTE), dur: 120 },
+    { route: 'RT-204', bus: 'BUS-204', date: lagosDate(Date.now() + 2 * HOUR), dep: lagosTime(Date.now() + 2 * HOUR), dur: 660 },
+    { route: 'RT-310', bus: 'BUS-310', date: lagosDate(Date.now() - 5 * HOUR), dep: lagosTime(Date.now() - 5 * HOUR), dur: 180 },
+    { route: 'RT-412', bus: 'BUS-205', date: lagosDate(Date.now() - 3 * HOUR), dep: lagosTime(Date.now() - 3 * HOUR), dur: 420 }
+  ];
+
+  const journeys = [];
+  for (const seed of journeySeed) {
+    const route = routeByCode.get(seed.route);
+    const bus = buses.find((entry) => entry.code === seed.bus);
+    const company = companies.find((entry) => entry.id === bus.companyId);
+    const departureAt = lagosToIso(seed.date, seed.dep);
+    const arrivalAt = new Date(Date.parse(departureAt) + seed.dur * MINUTE).toISOString();
+    const routeStops = route.stopIds.map((id) => stops.find((stop) => stop.id === id));
+    const stopTimes = buildStopTimes(route, departureAt, arrivalAt, routeStops);
+    journeys.push({
+      id: newId('jrn'),
+      code: `JRN-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      companyId: company.id,
+      busId: bus.id,
+      routeId: route.id,
+      origin: routeStops[0].name,
+      destination: routeStops[routeStops.length - 1].name,
+      departureAt,
+      arrivalAt,
+      scheduledDepartureAt: departureAt,
+      scheduledArrivalAt: arrivalAt,
+      stopTimes,
+      status: 'scheduled',
+      delayed: false,
+      delayMinutes: 0,
+      delayReason: '',
+      confirmedArrivalAt: null,
+      publicVisible: true,
+      notes: '',
+      createdAt: now,
+      updatedAt: now
+    });
+  }
+
+  // A delayed local service and a cancelled departure make the sample desk show
+  // every state an operator can publish.
+  const delayedRoute = routes.find((route) => route.code === 'RT-101');
+  const delayedDep = new Date(Date.now() - 40 * MINUTE).toISOString();
+  const delayedArr = new Date(Date.parse(delayedDep) + 120 * MINUTE).toISOString();
+  const delayedBus = buses.find((entry) => entry.code === 'BUS-102');
+  const delayedStops = delayedRoute.stopIds.map((id) => stops.find((stop) => stop.id === id));
+  journeys.push({
+    id: newId('jrn'),
+    code: `JRN-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+    companyId: delayedBus.companyId,
+    busId: delayedBus.id,
+    routeId: delayedRoute.id,
+    origin: delayedStops[0].name,
+    destination: delayedStops[delayedStops.length - 1].name,
+    departureAt: delayedDep,
+    arrivalAt: new Date(Date.parse(delayedArr) + 35 * MINUTE).toISOString(),
+    scheduledDepartureAt: delayedDep,
+    scheduledArrivalAt: delayedArr,
+    stopTimes: buildStopTimes(delayedRoute, delayedDep, new Date(Date.parse(delayedArr) + 35 * MINUTE).toISOString(), delayedStops),
+    status: 'delayed',
+    delayed: true,
+    delayMinutes: 35,
+    delayReason: 'Traffic build-up at Berger interchange.',
+    confirmedArrivalAt: null,
+    publicVisible: true,
+    notes: 'Revised arrival published at the despatch window.',
+    createdAt: now,
+    updatedAt: now
+  });
+
+  const cancelledRoute = routes.find((route) => route.code === 'RT-204');
+  const cancelledBus = buses.find((entry) => entry.code === 'BUS-205');
+  const cancelledStops = cancelledRoute.stopIds.map((id) => stops.find((stop) => stop.id === id));
+  const cancelledDep = new Date(Date.now() + DAY).toISOString();
+  const cancelledArr = new Date(Date.parse(cancelledDep) + 660 * MINUTE).toISOString();
+  journeys.push({
+    id: newId('jrn'),
+    code: `JRN-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+    companyId: cancelledBus.companyId,
+    busId: cancelledBus.id,
+    routeId: cancelledRoute.id,
+    origin: cancelledStops[0].name,
+    destination: cancelledStops[cancelledStops.length - 1].name,
+    departureAt: cancelledDep,
+    arrivalAt: cancelledArr,
+    scheduledDepartureAt: cancelledDep,
+    scheduledArrivalAt: cancelledArr,
+    stopTimes: buildStopTimes(cancelledRoute, cancelledDep, cancelledArr, cancelledStops),
+    status: 'cancelled',
+    delayed: false,
+    delayMinutes: 0,
+    delayReason: '',
+    cancelReason: 'Vehicle withdrawn for unscheduled maintenance.',
+    confirmedArrivalAt: null,
+    publicVisible: true,
+    notes: '',
+    createdAt: now,
+    updatedAt: now
+  });
+
+  return { companies, buses, routes, stops, journeys };
+}
+
+// Distribute stops along the route by where they sit on the polyline, with a
+// short dwell at each intermediate stop.
+function buildStopTimes(route, departureAt, arrivalAt, orderedStops) {
+  const geometry = buildGeometry(route);
+  const departureMs = Date.parse(departureAt);
+  const arrivalMs = Date.parse(arrivalAt);
+  const list = orderedStops.filter(Boolean);
+  if (!geometry || !Number.isFinite(departureMs) || !Number.isFinite(arrivalMs) || arrivalMs <= departureMs || !list.length) {
+    return [];
+  }
+  return list.map((stop, index) => {
+    const last = index === list.length - 1;
+    const fraction = last ? 1 : (fractionForPoint(geometry, [stop.lat, stop.lng]) ?? index / (list.length - 1));
+    const arrival = departureMs + (arrivalMs - departureMs) * fraction;
+    const departure = last ? arrival : Math.min(arrivalMs, arrival + 3 * MINUTE);
+    return {
+      stopId: stop.id,
+      arrivalAt: new Date(Math.round(arrival)).toISOString(),
+      departureAt: new Date(Math.round(departure)).toISOString()
+    };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Service                                                             */
+/* ------------------------------------------------------------------ */
+
+function createBusService({ pool, dataDirectory }) {
+  const store = pool ? createPostgresStore(pool) : createJsonStore(path.join(dataDirectory, 'bus.json'));
+  const collections = ['companies', 'buses', 'routes', 'stops', 'journeys', 'audit'];
+  let ready = false;
+
+  async function init() {
+    if (pool) {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS bus_records (
+          collection TEXT NOT NULL,
+          id TEXT NOT NULL,
+          payload JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          PRIMARY KEY (collection, id)
+        )
+      `);
+    } else {
+      await fs.mkdir(dataDirectory, { recursive: true });
+    }
+    const existing = await store.list('companies');
+    if (!existing.length) {
+      const seed = seedLibrary();
+      for (const collection of collections.slice(0, 5)) {
+        for (const record of seed[collection]) await store.put(collection, record);
+      }
+      await store.put('audit', {
+        id: newId('aud'),
+        action: 'seed',
+        entity: 'network',
+        entityId: 'initial',
+        summary: 'Sample operators, stops, routes, buses and journeys created.',
+        actor: 'system',
+        at: new Date().toISOString()
+      });
+      console.log('[bus] seeded operator network, routes and journeys');
+    }
+    ready = true;
+  }
+
+  async function all() {
+    const [companies, buses, routes, stops, journeys] = await Promise.all([
+      store.list('companies'), store.list('buses'), store.list('routes'),
+      store.list('stops'), store.list('journeys')
+    ]);
+    return { companies, buses, routes, stops, journeys };
+  }
+
+  function context(library) {
+    const companies = new Map(library.companies.map((entry) => [entry.id, entry]));
+    const buses = new Map(library.buses.map((entry) => [entry.id, entry]));
+    const routes = new Map(library.routes.map((entry) => [entry.id, entry]));
+    const stops = new Map(library.stops.map((entry) => [entry.id, entry]));
+    return { companies, buses, routes, stops };
+  }
+
+  function stateFor(journey, library, maps, now = Date.now()) {
+    const route = maps.routes.get(journey.routeId) || null;
+    const routeStops = route ? (route.stopIds || []).map((id) => maps.stops.get(id)).filter(Boolean) : [];
+    return computeJourneyState({
+      journey,
+      company: maps.companies.get(journey.companyId) || null,
+      bus: maps.buses.get(journey.busId) || null,
+      route,
+      stops: routeStops,
+      now
+    });
+  }
+
+  function visibleState(journey, route, bus, company) {
+    return journey.publicVisible !== false
+      && Boolean(route && bus && company)
+      && route.active !== false
+      && bus.active !== false
+      && company.active !== false;
+  }
+
+  async function audit(action, entity, entityId, summary, actor = 'admin') {
+    await store.put('audit', {
+      id: newId('aud'),
+      action,
+      entity,
+      entityId,
+      summary: text(summary, 220),
+      actor: text(actor, 80),
+      at: new Date().toISOString()
+    });
+  }
+
+  async function findOne(collection, id) {
+    const records = await store.list(collection);
+    return records.find((record) => record.id === id) || null;
+  }
+
+  async function removeOrFail(collection, id, blockers = []) {
+    const record = await findOne(collection, id);
+    if (!record) {
+      const error = new Error('That record no longer exists.');
+      error.status = 404;
+      throw error;
+    }
+    for (const blocker of blockers) {
+      if (blocker.count > 0) {
+        const error = new Error(blocker.message);
+        error.status = 409;
+        throw error;
+      }
+    }
+    await store.remove(collection, id);
+    return record;
+  }
+
+  async function publicSearch(filters = {}) {
+    const library = await all();
+    const maps = context(library);
+    const now = Date.now();
+    const query = text(filters.q, 100).toLowerCase();
+    const from = text(filters.from, 90).toLowerCase();
+    const to = text(filters.to, 90).toLowerCase();
+    const operator = text(filters.operator, 90).toLowerCase();
+    const date = text(filters.date, 10);
+    const results = [];
+
+    for (const journey of library.journeys) {
+      const company = maps.companies.get(journey.companyId);
+      const bus = maps.buses.get(journey.busId);
+      const route = maps.routes.get(journey.routeId);
+      if (!route || !visibleState(journey, route, bus, company)) continue;
+      if (date && lagosDate(journey.departureAt) !== date) continue;
+      if (from && !journey.origin.toLowerCase().includes(from)) continue;
+      if (to && !journey.destination.toLowerCase().includes(to)) continue;
+      if (operator && !`${company.name} ${company.code}`.toLowerCase().includes(operator)) continue;
+      const routeStops = (route.stopIds || []).map((id) => maps.stops.get(id)).filter(Boolean);
+      if (query) {
+        const haystack = [
+          bus.code, bus.registration, bus.type,
+          company.name, company.code,
+          route.code, route.name,
+          journey.origin, journey.destination,
+          ...routeStops.flatMap((stop) => [stop.name, stop.city, stop.address, stop.code])
+        ].join(' ').toLowerCase();
+        if (!haystack.includes(query)) continue;
+      }
+      const state = stateFor(journey, library, maps, now);
+      results.push(journeySummary(state));
+    }
+
+    const rank = { in_transit: 0, scheduled: 1, completed: 2, cancelled: 3, invalid: 4 };
+    results.sort((left, right) => {
+      const byStatus = (rank[left.status] ?? 9) - (rank[right.status] ?? 9);
+      if (byStatus !== 0) return byStatus;
+      return Date.parse(left.departureAt) - Date.parse(right.departureAt);
+    });
+    return { journeys: results.slice(0, 60), serverTime: new Date(now).toISOString(), timezone: LAGOS_ZONE };
+  }
+
+  async function detail(id, { publicOnly = false } = {}) {
+    const library = await all();
+    const maps = context(library);
+    const journey = library.journeys.find((entry) => entry.id === id || entry.code === id);
+    if (!journey) {
+      const error = new Error('That journey could not be found.');
+      error.status = 404;
+      throw error;
+    }
+    const company = maps.companies.get(journey.companyId);
+    const bus = maps.buses.get(journey.busId);
+    const route = maps.routes.get(journey.routeId);
+    if (publicOnly && (!route || !visibleState(journey, route, bus, company))) {
+      const error = new Error('That journey is not published for public tracking.');
+      error.status = 404;
+      throw error;
+    }
+    const state = stateFor(journey, library, maps);
+    return {
+      journey: {
+        ...state,
+        publicVisible: journey.publicVisible !== false,
+        notes: journey.notes || '',
+        cancelReason: journey.cancelReason || '',
+        createdAt: journey.createdAt
+      },
+      serverTime: state.serverTime,
+      timezone: LAGOS_ZONE,
+      source: 'Published journey schedule and configured route geometry'
+    };
+  }
+
+  async function positionOnly(id) {
+    const snapshot = await detail(id, { publicOnly: true });
+    const journey = snapshot.journey;
+    return {
+      id: journey.id,
+      status: journey.status,
+      statusLabel: journey.statusLabel,
+      delayed: journey.delayed,
+      delayMinutes: journey.delayMinutes,
+      confirmed: journey.confirmed,
+      progress: journey.progress,
+      progressPct: journey.progressPct,
+      position: journey.position,
+      nextStop: journey.nextStop,
+      remainingMinutes: journey.remainingMinutes,
+      departureAt: journey.departureAt,
+      arrivalAt: journey.arrivalAt,
+      serverTime: snapshot.serverTime
+    };
+  }
+
+  async function publicNetwork() {
+    const library = await all();
+    const maps = context(library);
+    const routes = library.routes
+      .filter((route) => route.active !== false)
+      .map((route) => {
+        const stops = (route.stopIds || []).map((id) => maps.stops.get(id)).filter(Boolean);
+        const operator = maps.companies.get(route.companyId);
+        const buses = library.journeys
+          .filter((journey) => journey.routeId === route.id && journey.publicVisible !== false)
+          .map((journey) => maps.buses.get(journey.busId))
+          .filter(Boolean);
+        return {
+          id: route.id,
+          code: route.code,
+          name: route.name,
+          operator: operator?.name || '—',
+          origin: stops[0]?.name || '—',
+          destination: stops[stops.length - 1]?.name || '—',
+          distanceKm: route.distanceKm,
+          durationMin: route.durationMin,
+          stopCount: stops.length,
+          busCount: new Set(buses.map((bus) => bus.id)).size,
+          operatingDays: route.operatingDays,
+          path: route.path
+        };
+      });
+    return { routes, serverTime: new Date().toISOString(), timezone: LAGOS_ZONE };
+  }
+
+  async function adminOverview() {
+    const library = await all();
+    const maps = context(library);
+    const now = Date.now();
+    const states = library.journeys.map((journey) => stateFor(journey, library, maps, now));
+    const activeJourneyBusIds = new Set(states.filter((state) => state.status === 'in_transit').map((state) => state.busId));
+    const upcomingJourneyBusIds = new Set(states.filter((state) => state.status === 'scheduled').map((state) => state.busId));
+    const stats = {
+      totalBuses: library.buses.length,
+      activeBuses: library.buses.filter((bus) => bus.active !== false).length,
+      availableBuses: library.buses.filter((bus) => bus.active !== false && bus.availability === 'available').length,
+      scheduledBuses: new Set([...activeJourneyBusIds, ...upcomingJourneyBusIds]).size,
+      totalCompanies: library.companies.length,
+      activeCompanies: library.companies.filter((company) => company.active !== false).length,
+      totalRoutes: library.routes.length,
+      totalStops: library.stops.length,
+      totalJourneys: library.journeys.length,
+      activeJourneys: states.filter((state) => state.status === 'in_transit').length,
+      delayedJourneys: states.filter((state) => state.delayed && state.status !== 'completed').length,
+      completedJourneys: states.filter((state) => state.status === 'completed').length,
+      upcomingJourneys: states.filter((state) => state.status === 'scheduled').length,
+      cancelledJourneys: states.filter((state) => state.status === 'cancelled').length
+    };
+    const audit = (await store.list('audit'))
+      .sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
+      .slice(0, 12);
+    return {
+      stats,
+      companies: library.companies,
+      buses: library.buses,
+      routes: library.routes,
+      stops: library.stops,
+      journeys: library.journeys.map((journey, index) => {
+        const state = states[index];
+        return {
+          ...journey,
+          state: {
+            status: state.status,
+            statusLabel: state.statusLabel,
+            progressPct: state.progressPct,
+            position: state.position,
+            nextStop: state.nextStop,
+            remainingMinutes: state.remainingMinutes,
+            stage: state.stage,
+            confirmed: state.confirmed,
+            distanceTravelledKm: state.distanceTravelledKm,
+            distanceTotalKm: state.distanceTotalKm
+          }
+        };
+      }),
+      audit,
+      serverTime: new Date(now).toISOString(),
+      timezone: LAGOS_ZONE,
+      storage: pool ? 'postgres' : 'file'
+    };
+  }
+
+  /* --------------------------- companies --------------------------- */
+
+  async function saveCompany(input, id) {
+    const existing = id ? await findOne('companies', id) : null;
+    if (id && !existing) {
+      const error = new Error('That transport company no longer exists.');
+      error.status = 404;
+      throw error;
+    }
+    const name = text(input.name, 90);
+    if (name.length < 2) {
+      const error = new Error('Enter the transport company name.');
+      error.status = 400;
+      throw error;
+    }
+    const logo = String(input.logo || existing?.logo || '');
+    if (logo && (logo.length > MAX_IMAGE_CHARS || !IMAGE_DATA_URL.test(logo))) {
+      const error = new Error('Company logos must be a PNG, JPEG or WebP image under 700 KB.');
+      error.status = 400;
+      throw error;
+    }
+    const now = new Date().toISOString();
+    const record = {
+      id: existing?.id || newId('cmp'),
+      code: upper(input.code, 12) || existing?.code || `OP-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      name,
+      abbreviation: text(input.abbreviation, 20) || existing?.abbreviation || '',
+      phone: text(input.phone, 32),
+      email: text(input.email, 120).toLowerCase(),
+      address: text(input.address, 160),
+      website: text(input.website, 120),
+      logo,
+      active: flag(input.active, existing?.active !== false),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+    if (record.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(record.email)) {
+      const error = new Error('Enter a valid company email address.');
+      error.status = 400;
+      throw error;
+    }
+    await store.put('companies', record);
+    await audit(existing ? 'company.update' : 'company.create', 'company', record.id, `${existing ? 'Updated' : 'Registered'} ${record.name}`);
+    return record;
+  }
+
+  async function deleteCompany(id) {
+    const buses = (await store.list('buses')).filter((bus) => bus.companyId === id).length;
+    const routes = (await store.list('routes')).filter((route) => route.companyId === id).length;
+    const journeys = (await store.list('journeys')).filter((journey) => journey.companyId === id).length;
+    return removeOrFail('companies', id, [
+      { count: buses, message: `This company still has ${buses} registered bus(es). Reassign or deactivate them first.` },
+      { count: routes, message: `This company still owns ${routes} route(s). Reassign or deactivate them first.` },
+      { count: journeys, message: `This company still has ${journeys} journey(s). Remove or reassign them first.` }
+    ].map((entry) => entry));
+  }
+
+  /* ----------------------------- buses ----------------------------- */
+
+  async function saveBus(input, id) {
+    const existing = id ? await findOne('buses', id) : null;
+    if (id && !existing) {
+      const error = new Error('That bus no longer exists.');
+      error.status = 404;
+      throw error;
+    }
+    const company = await findOne('companies', text(input.companyId, 40));
+    if (!company) {
+      const error = new Error('Choose the transport company that operates this bus.');
+      error.status = 400;
+      throw error;
+    }
+    const registration = upper(input.registration, 16);
+    if (registration.length < 4) {
+      const error = new Error('Enter the vehicle registration number.');
+      error.status = 400;
+      throw error;
+    }
+    const code = upper(input.code, 20) || existing?.code || `BUS-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const duplicateCode = (await store.list('buses')).find((bus) => bus.code === code && bus.id !== existing?.id);
+    if (duplicateCode) {
+      const error = new Error('That bus identification number is already in use.');
+      error.status = 409;
+      throw error;
+    }
+    const duplicatePlate = (await store.list('buses')).find((bus) => bus.registration === registration && bus.id !== existing?.id);
+    if (duplicatePlate) {
+      const error = new Error('That vehicle registration number is already registered.');
+      error.status = 409;
+      throw error;
+    }
+    const image = String(input.image || existing?.image || '');
+    if (image && (image.length > MAX_IMAGE_CHARS || !IMAGE_DATA_URL.test(image))) {
+      const error = new Error('Bus images must be a PNG, JPEG or WebP under 700 KB.');
+      error.status = 400;
+      throw error;
+    }
+    const availability = ['available', 'in_service', 'maintenance'].includes(text(input.availability, 20))
+      ? text(input.availability, 20)
+      : 'available';
+    const now = new Date().toISOString();
+    const record = {
+      id: existing?.id || newId('bus'),
+      code,
+      registration,
+      companyId: company.id,
+      type: text(input.type, 60) || 'Coach',
+      capacity: integer(input.capacity, 44, 1, 200),
+      image,
+      availability,
+      active: flag(input.active, existing?.active !== false),
+      notes: text(input.notes, 160),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+    await store.put('buses', record);
+    await audit(existing ? 'bus.update' : 'bus.create', 'bus', record.id, `${existing ? 'Updated' : 'Registered'} ${record.code} · ${record.registration}`);
+    return record;
+  }
+
+  async function deleteBus(id) {
+    const journeys = (await store.list('journeys'))
+      .filter((journey) => journey.busId === id && !['completed', 'cancelled'].includes(journey.status)).length;
+    return removeOrFail('buses', id, [
+      { count: journeys, message: 'This bus is assigned to active or upcoming journeys. Reassign or cancel those journeys first.' }
+    ]);
+  }
+
+  /* ----------------------------- stops ----------------------------- */
+
+  async function saveStop(input, id) {
+    const existing = id ? await findOne('stops', id) : null;
+    if (id && !existing) {
+      const error = new Error('That bus stop no longer exists.');
+      error.status = 404;
+      throw error;
+    }
+    const name = text(input.name, 90);
+    if (name.length < 2) {
+      const error = new Error('Enter the bus stop name.');
+      error.status = 400;
+      throw error;
+    }
+    if (input.lat === '' || input.lng === '' || input.lat === undefined || input.lng === null) {
+      const error = new Error('Choose the stop coordinates on the map or type them in.');
+      error.status = 400;
+      throw error;
+    }
+    const pointError = validatePoint(input.lat, input.lng);
+    if (pointError) {
+      const error = new Error(pointError);
+      error.status = 400;
+      throw error;
+    }
+    const now = new Date().toISOString();
+    const record = {
+      id: existing?.id || newId('stp'),
+      name,
+      code: upper(input.code, 12) || existing?.code || `STP-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      address: text(input.address, 160),
+      city: text(input.city, 60),
+      lat: decimal(input.lat, 0),
+      lng: decimal(input.lng, 0),
+      active: flag(input.active, existing?.active !== false),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+    await store.put('stops', record);
+    await audit(existing ? 'stop.update' : 'stop.create', 'stop', record.id, `${existing ? 'Updated' : 'Added'} ${record.name}`);
+    return record;
+  }
+
+  async function deleteStop(id) {
+    const routes = (await store.list('routes')).filter((route) => (route.stopIds || []).includes(id)).length;
+    return removeOrFail('stops', id, [
+      { count: routes, message: `This stop is used by ${routes} route(s). Remove it from those routes first.` }
+    ]);
+  }
+
+  /* ---------------------------- routes ----------------------------- */
+
+  async function saveRoute(input, id) {
+    const existing = id ? await findOne('routes', id) : null;
+    if (id && !existing) {
+      const error = new Error('That route no longer exists.');
+      error.status = 404;
+      throw error;
+    }
+    const company = await findOne('companies', text(input.companyId, 40));
+    if (!company) {
+      const error = new Error('Assign the route to a transport company.');
+      error.status = 400;
+      throw error;
+    }
+    const stops = await store.list('stops');
+    const stopMap = new Map(stops.map((stop) => [stop.id, stop]));
+    const stopIds = (Array.isArray(input.stopIds) ? input.stopIds : [])
+      .map((value) => String(value))
+      .filter((value, index, list) => stopMap.has(value) && list.indexOf(value) === index);
+    if (stopIds.length < 2) {
+      const error = new Error('A route needs at least a departure terminal and a destination terminal.');
+      error.status = 400;
+      throw error;
+    }
+    const path = cleanPath(input.path);
+    if (path.length < 2) {
+      const error = new Error('Draw the route on the map (or paste coordinates) — at least two points are required.');
+      error.status = 400;
+      throw error;
+    }
+    const name = text(input.name, 90);
+    if (name.length < 2) {
+      const error = new Error('Enter the route name.');
+      error.status = 400;
+      throw error;
+    }
+    const durationMin = integer(input.durationMin, 0, 10, 2880);
+    if (durationMin < 10) {
+      const error = new Error('The estimated journey duration must be at least 10 minutes.');
+      error.status = 400;
+      throw error;
+    }
+    const now = new Date().toISOString();
+    const record = {
+      id: existing?.id || newId('rte'),
+      code: upper(input.code, 16) || existing?.code || `RT-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      name,
+      companyId: company.id,
+      stopIds,
+      path,
+      distanceKm: integer(input.distanceKm, Math.round(buildGeometry({ path })?.totalKm || 0), 1, 5000),
+      durationMin,
+      operatingDays: cleanOperatingDays(input.operatingDays).length
+        ? cleanOperatingDays(input.operatingDays)
+        : (existing?.operatingDays || OPERATING_DAYS),
+      operatingStart: normaliseClock(input.operatingStart, existing?.operatingStart || '06:00'),
+      operatingEnd: normaliseClock(input.operatingEnd, existing?.operatingEnd || '22:00'),
+      active: flag(input.active, existing?.active !== false),
+      notes: text(input.notes, 200),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+    await store.put('routes', record);
+    await audit(existing ? 'route.update' : 'route.create', 'route', record.id, `${existing ? 'Updated' : 'Created'} ${record.code} · ${record.name}`);
+    return record;
+  }
+
+  async function deleteRoute(id) {
+    const journeys = (await store.list('journeys')).filter((journey) => journey.routeId === id).length;
+    return removeOrFail('routes', id, [
+      { count: journeys, message: `This route has ${journeys} journey(s) on record. Remove those journeys first.` }
+    ]);
+  }
+
+  /* --------------------------- journeys ---------------------------- */
+
+  function journeySchedule(input, route, stops, existing) {
+    const departureAt = lagosToIso(input.departureDate, input.departureTime);
+    const arrivalAt = lagosToIso(input.arrivalDate, input.arrivalTime);
+    if (!departureAt) {
+      const error = new Error('Enter the departure date and time in Africa/Lagos.');
+      error.status = 400;
+      throw error;
+    }
+    if (!arrivalAt) {
+      const error = new Error('Enter the expected arrival date and time in Africa/Lagos.');
+      error.status = 400;
+      throw error;
+    }
+    if (Date.parse(arrivalAt) <= Date.parse(departureAt)) {
+      const error = new Error('The expected arrival must be after the departure. For an overnight journey, use the next date.');
+      error.status = 400;
+      throw error;
+    }
+    let stopTimes = buildStopTimes(route, departureAt, arrivalAt, stops);
+    if (Array.isArray(input.stopSchedule) && input.stopSchedule.length) {
+      const manual = [];
+      for (const entry of input.stopSchedule) {
+        if (!stops.some((stop) => stop.id === entry.stopId)) continue;
+        const stopDeparture = lagosToIso(entry.departureDate || input.departureDate, entry.departureTime);
+        const stopArrival = lagosToIso(entry.arrivalDate || input.departureDate, entry.arrivalTime || entry.departureTime);
+        if (!stopArrival || !stopDeparture) continue;
+        manual.push({ stopId: entry.stopId, arrivalAt: stopArrival, departureAt: stopDeparture });
+      }
+      if (manual.length === stops.length) stopTimes = manual;
+    }
+    let previous = Date.parse(departureAt);
+    for (const entry of stopTimes) {
+      const arrival = Date.parse(entry.arrivalAt);
+      if (!Number.isFinite(arrival) || arrival < previous) {
+        const error = new Error('Stop times must be in order and may not run before the departure.');
+        error.status = 400;
+        throw error;
+      }
+      previous = Math.max(arrival, Date.parse(entry.departureAt) || arrival);
+    }
+    return { departureAt, arrivalAt, stopTimes };
+  }
+
+  async function saveJourney(input, id) {
+    const existing = id ? await findOne('journeys', id) : null;
+    if (id && !existing) {
+      const error = new Error('That journey no longer exists.');
+      error.status = 404;
+      throw error;
+    }
+    const merged = { ...(existing || {}), ...input };
+    const company = await findOne('companies', text(merged.companyId, 40));
+    const bus = await findOne('buses', text(merged.busId, 40));
+    const route = await findOne('routes', text(merged.routeId, 40));
+    if (!company) {
+      const error = new Error('Assign the journey to a transport company.');
+      error.status = 400;
+      throw error;
+    }
+    if (!bus) {
+      const error = new Error('Assign a registered bus to the journey.');
+      error.status = 400;
+      throw error;
+    }
+    if (bus.companyId !== company.id) {
+      const error = new Error('The selected bus is registered to a different transport company.');
+      error.status = 400;
+      throw error;
+    }
+    if (!route) {
+      const error = new Error('Select the route this journey follows.');
+      error.status = 400;
+      throw error;
+    }
+    const stopRecords = await store.list('stops');
+    const orderedStops = (route.stopIds || []).map((stopId) => stopRecords.find((stop) => stop.id === stopId)).filter(Boolean);
+    if (!orderedStops.length) {
+      const error = new Error('The selected route has no configured stops.');
+      error.status = 409;
+      throw error;
+    }
+    const schedule = journeySchedule(merged, route, orderedStops, existing);
+    const status = ['scheduled', 'delayed', 'cancelled', 'completed'].includes(text(merged.status, 20))
+      ? text(merged.status, 20)
+      : 'scheduled';
+    const now = new Date().toISOString();
+    const delayMinutes = status === 'delayed' ? Math.max(0, integer(merged.delayMinutes, 0, 0, 1440)) : 0;
+    const record = {
+      id: existing?.id || newId('jrn'),
+      code: existing?.code || `JRN-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      companyId: company.id,
+      busId: bus.id,
+      routeId: route.id,
+      origin: text(merged.origin, 90) || orderedStops[0].name,
+      destination: text(merged.destination, 90) || orderedStops[orderedStops.length - 1].name,
+      departureAt: schedule.departureAt,
+      arrivalAt: schedule.arrivalAt,
+      scheduledDepartureAt: existing?.scheduledDepartureAt || schedule.departureAt,
+      scheduledArrivalAt: schedule.arrivalAt,
+      stopTimes: schedule.stopTimes,
+      status,
+      delayed: status === 'delayed' || delayMinutes > 0,
+      delayMinutes,
+      delayReason: status === 'delayed' ? text(merged.delayReason || existing?.delayReason, 160) : '',
+      cancelReason: status === 'cancelled' ? text(merged.cancelReason || existing?.cancelReason, 160) : '',
+      confirmedArrivalAt: status === 'completed'
+        ? (existing?.confirmedArrivalAt || isoOrNull(merged.confirmedArrivalAt) || now)
+        : null,
+      publicVisible: flag(merged.publicVisible, existing ? existing.publicVisible !== false : true),
+      notes: text(merged.notes, 200),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+    await store.put('journeys', record);
+    await audit(existing ? 'journey.update' : 'journey.create', 'journey', record.id, `${existing ? 'Updated' : 'Created'} ${record.code} · ${record.origin} → ${record.destination}`);
+    return record;
+  }
+
+  async function deleteJourney(id) {
+    return removeOrFail('journeys', id, []);
+  }
+
+  async function applyDelay(id, input) {
+    const journey = await findOne('journeys', id);
+    if (!journey) {
+      const error = new Error('That journey no longer exists.');
+      error.status = 404;
+      throw error;
+    }
+    if (journey.confirmedArrivalAt) {
+      const error = new Error('This arrival is already confirmed; a delay can no longer be applied.');
+      error.status = 409;
+      throw error;
+    }
+    const delayMinutes = integer(input.delayMinutes, 0, 1, 1440);
+    const reason = text(input.reason, 160);
+    if (reason.length < 3) {
+      const error = new Error('Enter the reason for the delay.');
+      error.status = 400;
+      throw error;
+    }
+    const route = await findOne('routes', journey.routeId);
+    if (!route) {
+      const error = new Error('The journey route is missing.');
+      error.status = 409;
+      throw error;
+    }
+    const stops = (await store.list('stops'));
+    const orderedStops = (route.stopIds || []).map((stopId) => stops.find((stop) => stop.id === stopId)).filter(Boolean);
+    let departureAt = journey.departureAt;
+    // A journey that has not left yet simply shifts its departure; a journey
+    // already on the road keeps the departure and stretches the remaining time.
+    if (Date.now() < Date.parse(journey.departureAt)) {
+      departureAt = new Date(Date.parse(journey.departureAt) + delayMinutes * MINUTE).toISOString();
+    }
+    const baseArrival = Date.parse(journey.arrivalAt);
+    const arrivalAt = new Date(baseArrival + delayMinutes * MINUTE).toISOString();
+    const stopTimes = buildStopTimes(route, departureAt, arrivalAt, orderedStops);
+    const updated = {
+      ...journey,
+      departureAt,
+      scheduledDepartureAt: journey.scheduledDepartureAt || journey.departureAt,
+      arrivalAt,
+      scheduledArrivalAt: journey.scheduledArrivalAt || journey.arrivalAt,
+      stopTimes,
+      status: 'delayed',
+      delayed: true,
+      delayMinutes: (Number(journey.delayMinutes) || 0) + delayMinutes,
+      delayReason: reason,
+      updatedAt: new Date().toISOString()
+    };
+    await store.put('journeys', updated);
+    await audit('journey.delay', 'journey', journey.id, `${journey.code} delayed ${delayMinutes} min · ${reason}`);
+    return updated;
+  }
+
+  async function setJourneyStatus(id, input) {
+    const journey = await findOne('journeys', id);
+    if (!journey) {
+      const error = new Error('That journey no longer exists.');
+      error.status = 404;
+      throw error;
+    }
+    const status = text(input.status, 20);
+    if (!['scheduled', 'cancelled', 'completed', 'delayed'].includes(status)) {
+      const error = new Error('Choose scheduled, delayed, cancelled or completed.');
+      error.status = 400;
+      throw error;
+    }
+    if (status === 'cancelled' && text(input.reason, 160).length < 3) {
+      const error = new Error('Enter the reason for cancelling this journey.');
+      error.status = 400;
+      throw error;
+    }
+    if (status === 'completed' && Date.now() < Date.parse(journey.departureAt)) {
+      const error = new Error('A journey cannot be completed before its departure.');
+      error.status = 400;
+      throw error;
+    }
+    const updated = {
+      ...journey,
+      status,
+      cancelledAt: status === 'cancelled' ? new Date().toISOString() : null,
+      cancelReason: status === 'cancelled' ? text(input.reason, 160) : '',
+      confirmedArrivalAt: status === 'completed' ? new Date().toISOString() : null,
+      confirmedBy: status === 'completed' ? 'administrator' : '',
+      updatedAt: new Date().toISOString()
+    };
+    if (status === 'cancelled') {
+      updated.delayed = false;
+      updated.delayMinutes = 0;
+      updated.delayReason = '';
+    }
+    await store.put('journeys', updated);
+    await audit(`journey.${status}`, 'journey', journey.id, `${journey.code} marked ${status}${input.reason ? ` · ${text(input.reason, 160)}` : ''}`);
+    return updated;
+  }
+
+  async function toggleJourneyVisibility(id, visible) {
+    const journey = await findOne('journeys', id);
+    if (!journey) {
+      const error = new Error('That journey no longer exists.');
+      error.status = 404;
+      throw error;
+    }
+    const updated = { ...journey, publicVisible: Boolean(visible), updatedAt: new Date().toISOString() };
+    await store.put('journeys', updated);
+    await audit('journey.visibility', 'journey', journey.id, `${journey.code} ${visible ? 'published to' : 'hidden from'} the public tracker`);
+    return updated;
+  }
+
+  return {
+    init,
+    isReady: () => ready,
+    all,
+    publicSearch,
+    detail,
+    positionOnly,
+    publicNetwork,
+    adminOverview,
+    saveCompany,
+    deleteCompany,
+    saveBus,
+    deleteBus,
+    saveStop,
+    deleteStop,
+    saveRoute,
+    deleteRoute,
+    saveJourney,
+    deleteJourney,
+    applyDelay,
+    setJourneyStatus,
+    toggleJourneyVisibility,
+    audit,
+    computeState: (journey, library, now) => {
+      const maps = context(library);
+      return stateFor(journey, library, maps, now);
+    }
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* HTTP routes                                                         */
+/* ------------------------------------------------------------------ */
+
+function rateLimit({ windowMs = 60_000, max = 60 } = {}) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const key = req.ip || 'unknown';
+    const now = Date.now();
+    const entry = hits.get(key);
+    const count = entry && entry.resetAt > now ? entry.count + 1 : 1;
+    hits.set(key, { count, resetAt: entry && entry.resetAt > now ? entry.resetAt : now + windowMs });
+    if (hits.size > 5_000) {
+      for (const [candidate, value] of hits) {
+        if (value.resetAt <= now) hits.delete(candidate);
+      }
+    }
+    if (count > max) {
+      res.setHeader('Retry-After', Math.ceil(windowMs / 1000));
+      return res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+    }
+    next();
+  };
+}
+
+function installBusRoutes(app, service, { requireAdmin, asyncRoute, jsonLimit = '4mb' }) {
+  const publicLimiter = rateLimit({ windowMs: 60_000, max: 90 });
+  const adminLimiter = rateLimit({ windowMs: 60_000, max: 180 });
+  const noStore = (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  };
+  const requireBusReady = (req, res, next) => {
+    if (!service.isReady()) {
+      return res.status(503).json({ error: 'Bus tracking storage is still starting. Try again in a moment.' });
+    }
+    next();
+  };
+  const gate = [requireAdmin, adminLimiter, requireBusReady, noStore];
+  const json = (body) => body;
+
+  app.get('/api/bus/search', publicLimiter, requireBusReady, noStore, asyncRoute(async (req, res) => {
+    const result = await service.publicSearch(req.query || {});
+    res.json(result);
+  }));
+
+  app.get('/api/bus/network', publicLimiter, requireBusReady, noStore, asyncRoute(async (req, res) => {
+    res.json(await service.publicNetwork());
+  }));
+
+  app.get('/api/bus/journeys/:id', publicLimiter, requireBusReady, noStore, asyncRoute(async (req, res) => {
+    res.json(await service.detail(String(req.params.id), { publicOnly: true }));
+  }));
+
+  app.get('/api/bus/journeys/:id/position', publicLimiter, requireBusReady, noStore, asyncRoute(async (req, res) => {
+    res.json(await service.positionOnly(String(req.params.id)));
+  }));
+
+  app.get('/api/admin/bus/overview', gate, asyncRoute(async (req, res) => {
+    res.json(await service.adminOverview());
+  }));
+
+  app.get('/api/admin/bus/journeys/:id/snapshot', gate, asyncRoute(async (req, res) => {
+    res.json(await service.detail(String(req.params.id)));
+  }));
+
+  app.post('/api/admin/bus/companies', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.status(201).json({ company: await service.saveCompany(req.body || {}) });
+  }));
+
+  app.patch('/api/admin/bus/companies/:id', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ company: await service.saveCompany(req.body || {}, String(req.params.id)) });
+  }));
+
+  app.delete('/api/admin/bus/companies/:id', gate, asyncRoute(async (req, res) => {
+    await service.deleteCompany(String(req.params.id));
+    res.json({ deleted: String(req.params.id) });
+  }));
+
+  app.post('/api/admin/bus/buses', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.status(201).json({ bus: await service.saveBus(req.body || {}) });
+  }));
+
+  app.patch('/api/admin/bus/buses/:id', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ bus: await service.saveBus(req.body || {}, String(req.params.id)) });
+  }));
+
+  app.delete('/api/admin/bus/buses/:id', gate, asyncRoute(async (req, res) => {
+    await service.deleteBus(String(req.params.id));
+    res.json({ deleted: String(req.params.id) });
+  }));
+
+  app.post('/api/admin/bus/stops', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.status(201).json({ stop: await service.saveStop(req.body || {}) });
+  }));
+
+  app.patch('/api/admin/bus/stops/:id', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ stop: await service.saveStop(req.body || {}, String(req.params.id)) });
+  }));
+
+  app.delete('/api/admin/bus/stops/:id', gate, asyncRoute(async (req, res) => {
+    await service.deleteStop(String(req.params.id));
+    res.json({ deleted: String(req.params.id) });
+  }));
+
+  app.post('/api/admin/bus/routes', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.status(201).json({ route: await service.saveRoute(req.body || {}) });
+  }));
+
+  app.patch('/api/admin/bus/routes/:id', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ route: await service.saveRoute(req.body || {}, String(req.params.id)) });
+  }));
+
+  app.delete('/api/admin/bus/routes/:id', gate, asyncRoute(async (req, res) => {
+    await service.deleteRoute(String(req.params.id));
+    res.json({ deleted: String(req.params.id) });
+  }));
+
+  app.post('/api/admin/bus/journeys', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.status(201).json({ journey: await service.saveJourney(req.body || {}) });
+  }));
+
+  app.patch('/api/admin/bus/journeys/:id', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ journey: await service.saveJourney(req.body || {}, String(req.params.id)) });
+  }));
+
+  app.post('/api/admin/bus/journeys/:id/delay', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ journey: await service.applyDelay(String(req.params.id), req.body || {}) });
+  }));
+
+  app.post('/api/admin/bus/journeys/:id/status', gate, expressJson(jsonLimit), asyncRoute(async (req, res) => {
+    res.json({ journey: await service.setJourneyStatus(String(req.params.id), req.body || {}) });
+  }));
+
+  app.post('/api/admin/bus/journeys/:id/visibility', gate, asyncRoute(async (req, res) => {
+    res.json({ journey: await service.toggleJourneyVisibility(String(req.params.id), req.body?.visible !== false) });
+  }));
+
+  app.delete('/api/admin/bus/journeys/:id', gate, asyncRoute(async (req, res) => {
+    await service.deleteJourney(String(req.params.id));
+    res.json({ deleted: String(req.params.id) });
+  }));
+
+  void json;
+}
+
+// express.json is imported lazily through the app so this module stays testable.
+function expressJson(limit) {
+  const express = require('express');
+  return express.json({ limit });
+}
+
+module.exports = {
+  createBusService,
+  installBusRoutes,
+  initBus: async ({ pool, dataDirectory }) => {
+    const service = createBusService({ pool, dataDirectory });
+    await service.init();
+    return service;
+  },
+  // Exported for the calculation tests.
+  computeJourneyState,
+  buildGeometry,
+  fractionForPoint,
+  positionAtKm,
+  buildStopTimes,
+  lagosToIso,
+  lagosDate,
+  lagosTime,
+  formatLagos,
+  LAGOS_ZONE
+};

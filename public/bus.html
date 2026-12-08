@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bus tracker — AiroPack</title>
+  <meta name="description" content="Follow scheduled bus journeys on an interactive map. Search by bus, operator, route, departure, destination or terminal. Positions are estimated from the published timetable, not a live vehicle feed.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#16211f">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/bus.css">
+</head>
+<body class="bus-body">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/" aria-label="AiroPack home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none"><path d="M4 22.5 13.5 9l7 10.5L28 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="13.5" cy="9" r="2.4" fill="currentColor"/><circle cx="28" cy="6" r="2.4" fill="currentColor"/></svg>
+        </span>
+        <span class="brand-name">Airo<em>Pack</em></span>
+      </a>
+      <nav class="topnav" aria-label="Primary">
+        <a class="nav-link" href="/">Flight verification</a>
+        <a class="nav-link" href="/track">Track a parcel</a>
+        <a class="nav-link is-active" href="/bus" aria-current="page">Bus tracker</a>
+      </nav>
+      <p class="ledger-state"><span class="pulse" aria-hidden="true"></span> Schedule desk online</p>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="bus-hero shell">
+      <div class="bus-hero-copy">
+        <p class="eyebrow"><span>06</span> Scheduled bus tracking</p>
+        <h1>Every coach,<br><em>on the clock.</em></h1>
+        <p class="lede">Search the published timetable by bus, operator, route, departure, destination or terminal. AiroPack plots the coach along its configured road geometry and estimates where it should be at this moment.</p>
+        <ul class="bus-hero-points">
+          <li><span class="mono">01</span> Timestamp-based position</li>
+          <li><span class="mono">02</span> Stops in scheduled order</li>
+          <li><span class="mono">03</span> Africa/Lagos clock</li>
+        </ul>
+      </div>
+      <aside class="bus-notice" aria-label="Tracking notice">
+        <p class="bus-notice-tag mono">Tracking notice</p>
+        <h2>Schedule-based<br><em>estimated tracking</em></h2>
+        <p>The displayed bus position is calculated from the published journey schedule and route. It is not a verified live vehicle location.</p>
+        <div class="bus-notice-foot">
+          <span class="mono">No GPS</span>
+          <span class="mono">No live feed</span>
+          <span class="mono">Timetable only</span>
+        </div>
+      </aside>
+    </section>
+
+    <section class="bus-workspace shell" aria-label="Bus search and tracking">
+      <form id="bus-search" class="bus-search" novalidate>
+        <div class="bus-search-main">
+          <label for="bus-q">Bus, operator, route or terminal</label>
+          <div class="bus-search-row">
+            <input id="bus-q" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="GIGM, RT-101, LSD-482-XA, Ojota…">
+            <button type="submit" class="btn btn-primary" id="bus-search-submit">Find journeys</button>
+          </div>
+        </div>
+        <div class="bus-search-filters">
+          <label>Departure
+            <input name="from" type="text" autocomplete="off" placeholder="Lagos" maxlength="90">
+          </label>
+          <label>Destination
+            <input name="to" type="text" autocomplete="off" placeholder="Ibadan" maxlength="90">
+          </label>
+          <label>Operator
+            <input name="operator" type="text" autocomplete="off" placeholder="Any operator" maxlength="90">
+          </label>
+          <label>Departure date
+            <input name="date" type="date">
+          </label>
+        </div>
+        <div class="bus-search-foot">
+          <p class="mono" id="bus-search-status" role="status" aria-live="polite">Reading the published timetable…</p>
+          <button type="button" class="link-button" id="bus-reset">Reset filters</button>
+        </div>
+      </form>
+
+      <div class="bus-layout">
+        <div class="bus-results-col">
+          <div class="bus-results-head">
+            <div>
+              <p class="eyebrow"><span>01</span> Available journeys</p>
+              <h2 class="bus-results-title">Published departures</h2>
+            </div>
+            <button type="button" class="mini-button" id="bus-refresh">Refresh</button>
+          </div>
+          <div class="bus-results" id="bus-results" aria-live="polite">
+            <p class="bus-loading">Loading scheduled journeys…</p>
+          </div>
+
+          <div class="bus-routes-head">
+            <p class="eyebrow"><span>02</span> Route directory</p>
+            <p class="bus-routes-note">Every published route, its terminals and how many buses are assigned.</p>
+          </div>
+          <div class="bus-routes" id="bus-routes">
+            <p class="bus-loading">Loading routes…</p>
+          </div>
+        </div>
+
+        <div class="bus-track-col">
+          <div class="bus-empty" id="bus-empty">
+            <div class="bus-empty-map" aria-hidden="true">
+              <svg viewBox="0 0 640 300" preserveAspectRatio="none">
+                <path d="M20 240C120 220 150 120 250 130s150 120 250 40 100-100 120-110" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="7 8"/>
+                <circle cx="20" cy="240" r="6" fill="currentColor"/>
+                <circle cx="620" cy="60" r="6" fill="currentColor"/>
+              </svg>
+              <span class="bus-empty-pin">Awaiting selection</span>
+            </div>
+            <h2>Select a journey to follow</h2>
+            <p>The map, route geometry, stop timeline and estimated position appear here once a published departure is selected. The coach is held at its departure terminal until the scheduled time.</p>
+            <p class="mono bus-empty-foot">Positions refresh automatically · no page reload needed</p>
+          </div>
+
+          <section class="track-panel" id="track-panel" hidden aria-label="Selected journey">
+            <header class="track-head">
+              <div>
+                <p class="mono track-code" id="track-code">JRN-0000</p>
+                <h2 class="track-title" id="track-title">Journey</h2>
+                <p class="track-route mono" id="track-route">—</p>
+              </div>
+              <span class="status-chip" id="track-status" data-status="scheduled">SCHEDULED</span>
+            </header>
+
+            <div class="track-map-wrap">
+              <div id="bus-map" class="bus-map" role="application" aria-label="Route map with estimated bus position"></div>
+              <div class="map-legend" aria-hidden="true">
+                <span><i class="legend-dot legend-dot--done"></i>Completed</span>
+                <span><i class="legend-dot legend-dot--ahead"></i>Remaining</span>
+                <span><i class="legend-dot legend-dot--stop"></i>Stop</span>
+              </div>
+              <p class="map-caption mono" id="map-caption">Estimated position · Africa/Lagos</p>
+            </div>
+
+            <div class="track-metrics">
+              <div class="track-metric track-metric--wide">
+                <span class="track-metric-label">Journey progress</span>
+                <strong id="metric-progress">0%</strong>
+                <div class="track-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="track-progress"><span></span></div>
+              </div>
+              <div class="track-metric">
+                <span class="track-metric-label">Remaining</span>
+                <strong id="metric-remaining">—</strong>
+              </div>
+              <div class="track-metric">
+                <span class="track-metric-label">Next stop</span>
+                <strong id="metric-next">—</strong>
+                <small id="metric-next-eta">—</small>
+              </div>
+              <div class="track-metric">
+                <span class="track-metric-label">Expected arrival</span>
+                <strong id="metric-arrival">—</strong>
+                <small id="metric-arrival-note">Scheduled</small>
+              </div>
+            </div>
+
+            <div class="track-stage">
+              <p class="eyebrow"><span>→</span> Journey stage</p>
+              <p id="track-stage">—</p>
+              <p class="track-delay" id="track-delay" hidden></p>
+            </div>
+
+            <div class="track-columns">
+              <div class="track-card" id="track-operator">
+                <p class="track-card-label">Operator</p>
+                <div class="operator-head">
+                  <span class="operator-logo" id="operator-logo">—</span>
+                  <div>
+                    <h3 id="operator-name">—</h3>
+                    <p class="mono" id="operator-code">—</p>
+                  </div>
+                </div>
+                <dl class="detail-list" id="operator-details"></dl>
+              </div>
+              <div class="track-card" id="track-bus">
+                <p class="track-card-label">Vehicle</p>
+                <div class="operator-head">
+                  <span class="bus-badge" id="bus-badge" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none"><path d="M5 17V6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5V17M4 11h16M7 17v2M17 17v2M7.5 14h.01M16.5 14h.01" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                  </span>
+                  <div>
+                    <h3 id="bus-code">—</h3>
+                    <p class="mono" id="bus-plate">—</p>
+                  </div>
+                </div>
+                <dl class="detail-list" id="bus-details"></dl>
+              </div>
+            </div>
+
+            <div class="track-schedule">
+              <div class="track-schedule-head">
+                <div>
+                  <p class="eyebrow"><span>03</span> Route &amp; stops</p>
+                  <h3 id="schedule-title">Scheduled stops</h3>
+                </div>
+                <p class="mono" id="schedule-meta">—</p>
+              </div>
+              <ol class="stop-timeline" id="stop-timeline"></ol>
+              <p class="schedule-note">Stop times are published estimates for this journey. The desk updates them when an operator reports a delay.</p>
+            </div>
+
+            <footer class="track-foot">
+              <p class="mono">Calculated from the published schedule · refreshed automatically</p>
+              <p class="mono" id="track-clock">—</p>
+            </footer>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="shell footer-inner">
+      <p>AiroPack · Scheduled bus tracking</p>
+      <p class="mono">Estimated positions from published timetables and configured route geometry.</p>
+      <p><a class="link-button" href="/">Flight verification</a> · <a class="link-button" href="/track">Parcel tracking</a></p>
+    </div>
+  </footer>
+
+  <script src="/vendor/leaflet/leaflet.js" defer></script>
+  <script src="/bus.js" defer></script>
+</body>
+</html>
