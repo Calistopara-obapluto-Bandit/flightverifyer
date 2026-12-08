@@ -6,3 +6,5 @@ data/support-requests.json
 .DS_Store
 
 data/bus.json
+
+artifacts/
