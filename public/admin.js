@@ -54,6 +54,7 @@ function showConsole(email) {
   loadRecords();
   loadShipments();
   loadSupport();
+  if (typeof window.loadBusDesk === 'function') window.loadBusDesk();
 }
 
 function showAuth() {
