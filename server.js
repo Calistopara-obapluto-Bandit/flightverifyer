@@ -853,7 +853,7 @@ function buildShipment(input, code) {
     if (shipment[field]) {
       const phone = normalizePhone(shipment[field]);
       if (!phone.valid) {
-        const error = new Error(`Enter a valid US (+1) or UK (+44) phone number for the ${field === 'senderPhone' ? 'sender' : 'recipient'}.`);
+        const error = new Error(`Enter a valid US (+1), UK (+44) or Ukraine (+380) phone number for the ${field === 'senderPhone' ? 'sender' : 'recipient'}.`);
         error.status = 400;
         throw error;
       }

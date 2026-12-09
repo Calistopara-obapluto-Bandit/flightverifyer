@@ -40,10 +40,10 @@ test('UK numbers reject malformed national numbers', () => {
   assert.equal(isValidPhone('0712 345'), false);
 });
 
-test('Non-US/UK numbers are rejected', () => {
+test('Non-US/UK/UA numbers are rejected', () => {
   const result = normalizePhone('2348035550142');
   assert.equal(result.valid, false);
-  assert.match(result.error, /US \(\+1\) or UK \(\+44\)/);
+  assert.match(result.error, /US \(\+1\), UK \(\+44\) or Ukraine \(\+380\)/);
   assert.equal(isValidPhone('08035550142'), false);
 });
 
@@ -57,6 +57,25 @@ test('formatPhone returns a readable value and leaves invalid input untouched', 
   assert.equal(formatPhone('not a number'), 'not a number');
 });
 
-test('country metadata exposes the US and UK dialling codes', () => {
-  assert.deepEqual(COUNTRIES.map((country) => country.dial), ['1', '44']);
+test('country metadata exposes the US, UK and Ukraine dialling codes', () => {
+  assert.deepEqual(COUNTRIES.map((country) => country.dial), ['1', '44', '380']);
+});
+
+test('Ukraine numbers are accepted in +380 and national form', () => {
+  const mobile = normalizePhone('+380 50 1234 5678');
+  assert.equal(mobile.valid, true);
+  assert.equal(mobile.country, 'UA');
+  assert.equal(mobile.e164, '+3805012345678');
+  assert.equal(mobile.formatted, '+380 501 234 5678');
+
+  const national = normalizePhone('05012345678', 'UA');
+  assert.equal(national.valid, true);
+  assert.equal(national.country, 'UA');
+  assert.equal(national.e164, '+3805012345678');
+});
+
+test('Ukraine numbers reject malformed numbers', () => {
+  assert.equal(isValidPhone('+380 123'), false);
+  assert.equal(isValidPhone('+380 50 123'), false);
+  assert.equal(normalizePhone('380501234', 'UA').valid, false);
 });

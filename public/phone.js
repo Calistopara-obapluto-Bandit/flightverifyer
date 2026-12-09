@@ -1,4 +1,4 @@
-/* Shared US / UK phone validation for the browser and the server. */
+/* Shared US / UK / Ukraine phone validation for the browser and the server. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.AiroPackPhone = factory();
@@ -7,7 +7,8 @@
 
   const COUNTRIES = [
     { id: 'US', label: 'United States (+1)', dial: '1' },
-    { id: 'GB', label: 'United Kingdom (+44)', dial: '44' }
+    { id: 'GB', label: 'United Kingdom (+44)', dial: '44' },
+    { id: 'UA', label: 'Ukraine (+380)', dial: '380' }
   ];
 
   function digitsOf(value) {
@@ -32,6 +33,20 @@
     return `+1 (${national.slice(0, 3)}) ${national.slice(3, 6)}-${national.slice(6)}`;
   }
 
+  function ukrainianNationalValid(national) {
+    // Accept the national form with the trunk 0 and the raw 9/10 digit form.
+    const digits = String(national || '').startsWith('0') ? String(national).slice(1) : String(national);
+    return /^\d{9,10}$/.test(digits) && /^[2-9]/.test(digits);
+  }
+
+  function formatUkraine(national) {
+    const sig = String(national || '').startsWith('0') ? String(national).slice(1) : String(national);
+    const g1 = sig.slice(0, 3);
+    const g2 = sig.slice(3, 6);
+    const g3 = sig.slice(6);
+    return `+380 ${g1} ${g2} ${g3}`;
+  }
+
   function formatUk(national) {
     const subscriber = national.slice(1);
     if (national.startsWith('020')) return `+44 20 ${subscriber.slice(2, 6)} ${subscriber.slice(6)}`;
@@ -52,10 +67,10 @@
     const hint = String(countryHint || '').toUpperCase();
 
     if (digits.startsWith('234')) {
-      return fail('Numbers from that country are not supported. Enter a US (+1) or UK (+44) number.');
+      return fail('Numbers from that country are not supported. Enter a US (+1), UK (+44) or Ukraine (+380) number.');
     }
     if (/^0(?:80|81|90|91|92)\d{7,8}$/.test(digits)) {
-      return fail('Numbers from that country are not supported. Enter a US (+1) or UK (+44) number.');
+      return fail('Numbers from that country are not supported. Enter a US (+1), UK (+44) or Ukraine (+380) number.');
     }
 
     let country = null;
@@ -64,12 +79,20 @@
     if (digits.startsWith('44') && digits.length >= 11 && digits.length <= 13) {
       country = 'GB';
       national = `0${digits.slice(2)}`;
+    } else if (digits.startsWith('380') && digits.length >= 12 && digits.length <= 13) {
+      country = 'UA';
+      national = digits.slice(3);
     } else if (digits.startsWith('1') && digits.length === 11) {
       country = 'US';
       national = digits.slice(1);
     } else if (digits.startsWith('0')) {
-      country = 'GB';
-      national = digits;
+      if (hint === 'UA' && ukrainianNationalValid(digits)) {
+        country = 'UA';
+        national = digits.slice(1);
+      } else {
+        country = 'GB';
+        national = digits;
+      }
     } else if (digits.length === 10 && usNationalValid(digits) && hint !== 'GB') {
       country = 'US';
       national = digits;
@@ -103,7 +126,21 @@
       };
     }
 
-    return fail('Use a US (+1) or UK (+44) phone number.');
+    if (country === 'UA') {
+      if (!ukrainianNationalValid(national)) {
+        return fail('Enter a valid Ukraine number, for example +380 50 1234 5678.');
+      }
+      return {
+        valid: true,
+        country: 'UA',
+        national,
+        e164: `+380${national}`,
+        formatted: formatUkraine(national),
+        error: ''
+      };
+    }
+
+    return fail('Use a US (+1), UK (+44) or Ukraine (+380) phone number.');
   }
 
   function isValidPhone(value, countryHint) {

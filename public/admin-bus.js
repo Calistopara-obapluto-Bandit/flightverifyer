@@ -444,6 +444,7 @@
           <label>Journey<select name="journeyId" required>${journeyOptions}</select></label>
           <label>Passenger name<input name="passengerName" required></label>
           <label>Phone<input name="passengerPhone"></label>
+          <label>Country code<select name="passengerPhoneCountry"><option value="US">US (+1)</option><option value="GB">United Kingdom (+44)</option><option value="UA">Ukraine (+380)</option></select></label>
           <label>Email<input name="passengerEmail" type="email"></label>
           <label>Seat<input name="seat"></label>
           <label>Ticket price<input name="ticketPrice" type="number" step="0.01" min="0" required></label>
@@ -485,12 +486,21 @@
         event.preventDefault();
         const data = new FormData(bookingForm);
         try {
+          let passengerPhone = data.get('passengerPhone');
+          if (passengerPhone) {
+            const phoneApi = window.AiroPackPhone;
+            if (phoneApi) {
+              const result = phoneApi.normalizePhone(passengerPhone, data.get('passengerPhoneCountry'));
+              if (!result.valid) throw new Error(result.error);
+              passengerPhone = result.formatted;
+            }
+          }
           const created = await api('/api/admin/bus/bookings', {
             method: 'POST',
             body: JSON.stringify({
               journeyId: data.get('journeyId'),
               passengerName: data.get('passengerName'),
-              passengerPhone: data.get('passengerPhone'),
+              passengerPhone,
               passengerEmail: data.get('passengerEmail'),
               seat: data.get('seat'),
               ticketPrice: Number(data.get('ticketPrice')),
@@ -783,6 +793,7 @@
           <label>Country code<select name="phoneCountry">
             <option value="US" selected>United States (+1)</option>
             <option value="GB">United Kingdom (+44)</option>
+            <option value="UA">Ukraine (+380)</option>
           </select></label>
           <label>Email<input name="email" type="email" maxlength="120" value="${esc(record?.email || '')}"></label>
           <label class="span-2">Office address<input name="address" maxlength="160" value="${esc(record?.address || '')}"></label>

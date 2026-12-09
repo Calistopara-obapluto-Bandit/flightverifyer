@@ -598,7 +598,9 @@ const SEED_STOPS = [
   ['Birmingham · Digbeth Coach Station', 'BHM-DGB', 'Mill Lane, Birmingham B5 6DD', 'Birmingham', 52.475, -1.888],
   ['Manchester · Chorlton Street', 'MAN-CHS', 'Chorlton Street, Manchester M1 3FY', 'Manchester', 53.4745, -2.237],
   ['Leeds · Dyer Street Coach Station', 'LDS-DYS', 'Dyer Street, Leeds LS2 8PR', 'Leeds', 53.797, -1.539],
-  ['Sheffield · Pond Street Interchange', 'SHF-PND', 'Pond Street, Sheffield S1 2BD', 'Sheffield', 53.378, -1.465]
+  ['Sheffield · Pond Street Interchange', 'SHF-PND', 'Pond Street, Sheffield S1 2BD', 'Sheffield', 53.378, -1.465],
+  ['Kyiv, Ukraine', 'KYV-UAH', 'Kyiv, Ukraine', 'Kyiv', 50.4501, 30.5234],
+  ['Athens, Greece', 'ATH-GRC', 'Athens, Greece', 'Athens', 37.9441, 23.7185]
 ];
 
 const SEED_ROUTES = [
@@ -620,7 +622,14 @@ const SEED_ROUTES = [
   {
     code: 'RT-412', name: 'London — Leeds Pennine Link', stopCodes: ['LON-VCS', 'BHM-DGB', 'MAN-CHS', 'LDS-DYS'],
     durationMin: 280, distanceKm: 320, companyCode: 'CRC', timezone: 'Europe/London',
-    path: [[51.4933, -0.1494], [51.75, -0.5], [52.1, -0.9], [52.475, -1.888], [52.8, -1.95], [53.1, -2.1], [53.4745, -2.237], [53.65, -1.95], [53.797, -1.539]]
+    path: [[51.4933, -0.1494], [51.75, -0.5], [52.1, -0.9], [52.475, -1.888], [52.8, -1.95], [53.1, -2.1], [53.4745, -2.237], [53.65, -1.95], [53.797, -1.539]],
+    notes: 'Provisional distance; requires verification.'
+  },
+  {
+    code: 'ESP-01', name: 'Kyiv – Athens International Express', stopCodes: ['KYV-UAH', 'ATH-GRC'],
+    durationMin: 2520, distanceKm: 1487, companyCode: 'ESP', timezone: 'Europe/Kyiv',
+    path: [[50.4501, 30.5234], [40.0, 25.0], [37.9441, 23.7185]],
+    notes: 'Provisional distance; requires verification.'
   }
 ];
 
@@ -644,6 +653,24 @@ function seedLibrary() {
     createdAt: now,
     updatedAt: now
   }));
+
+  // Esperia Travel: international passenger transportation across Ukraine and Greece.
+  companies.push({
+    id: newId('cmp'),
+    code: 'ESP',
+    name: 'Esperia Travel',
+    abbreviation: 'ESP',
+    phone: '',
+    email: '',
+    address: '',
+    website: 'https://www.esperiatravel.com/',
+    logo: '',
+    operatingCountries: ['Ukraine', 'Greece'],
+    bookingWebsite: 'https://esperia.com.ua/en/booking',
+    active: true,
+    createdAt: now,
+    updatedAt: now
+  });
 
   const stops = SEED_STOPS.map(([name, code, address, city, lat, lng]) => ({
     id: newId('stp'),
@@ -676,7 +703,7 @@ function seedLibrary() {
       operatingEnd: '23:30',
       timezone: route.timezone || DEFAULT_TIMEZONE,
       active: true,
-      notes: '',
+      notes: route.notes || '',
       createdAt: now,
       updatedAt: now
     };
@@ -688,7 +715,10 @@ function seedLibrary() {
     ['BUS-204', 'PA-9182', 'LBT', 'Van Hool TX45', 52, 'in_service'],
     ['BUS-310', 'LT23 ABC', 'CRC', 'Volvo 9700', 49, 'available'],
     ['BUS-412', 'LT23 XYZ', 'CRC', 'Mercedes-Benz Tourismo', 30, 'maintenance'],
-    ['BUS-205', 'NJ-5542', 'LBT', 'Setra S 515 HD', 44, 'available']
+    ['BUS-205', 'NJ-5542', 'LBT', 'Setra S 515 HD', 44, 'available'],
+    ['ESP-01', 'Not publicly verified', 'ESP', 'Luxury touring coach', 65, 'available'],
+    ['ESP-02', 'Not publicly verified', 'ESP', 'Luxury touring coach', 63, 'available'],
+    ['ESP-03', 'Not publicly verified', 'ESP', 'Luxury touring coach', 61, 'available']
   ].map(([code, registration, companyCode, type, capacity, availability]) => ({
     id: newId('bus'),
     code,
@@ -1219,7 +1249,7 @@ function createBusService({ pool, dataDirectory }) {
     if (record.phone) {
       const phone = normalizePhone(record.phone);
       if (!phone.valid) {
-        const error = new Error('Enter a valid US (+1) or UK (+44) phone number.');
+        const error = new Error('Enter a valid US (+1), UK (+44) or Ukraine (+380) phone number.');
         error.status = 400;
         throw error;
       }
@@ -1787,7 +1817,7 @@ function createBusService({ pool, dataDirectory }) {
     if (record.passengerPhone) {
       const phone = normalizePhone(record.passengerPhone);
       if (!phone.valid) {
-        const error = new Error('Enter a valid US (+1) or UK (+44) phone number.');
+        const error = new Error('Enter a valid US (+1), UK (+44) or Ukraine (+380) phone number.');
         error.status = 400;
         throw error;
       }
