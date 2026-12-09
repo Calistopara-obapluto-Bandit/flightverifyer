@@ -35,9 +35,29 @@ test('Esperia Travel, its fleet and the Kyiv–Athens route are seeded', async (
   assert.equal(route.name, 'Kyiv – Athens International Express');
   assert.equal(route.companyId, esp.id);
   assert.equal(route.timezone, 'Europe/Kyiv');
-  assert.equal(route.distanceKm, 1487);
+  assert.equal(route.distanceKm, 1594);
   assert.equal(route.durationMin, 2520);
-  assert.deepEqual(route.stopIds.map((id) => lib.stops.find((stop) => stop.id === id).code), ['KYV-UAH', 'ATH-GRC']);
+  assert.deepEqual(route.stopIds.map((id) => lib.stops.find((stop) => stop.id === id).code), ['KYV-UAH', 'CHU', 'BUH', 'SOF', 'THE', 'ATH-GRC']);
+  assert.deepEqual(route.path.map((point) => [point[0], point[1]]), [
+    [50.4501, 30.5234],
+    [48.73, 29.69],
+    [47.0105, 28.8634],
+    [45.72, 27.48],
+    [44.4268, 26.1025],
+    [43.56, 24.71],
+    [42.6977, 23.3219],
+    [41.67, 23.11],
+    [40.6413, 22.904],
+    [39.29, 23.31],
+    [37.9441, 23.7185]
+  ]);
+  for (const code of ['CHU', 'BUH', 'SOF', 'THE']) {
+    assert.ok(lib.stops.some((stop) => stop.code === code), `stop ${code} exists`);
+  }
+  for (const stop of lib.stops) {
+    assert.equal(typeof stop.lat, 'number');
+    assert.equal(typeof stop.lng, 'number');
+  }
   assert.equal(lib.routes.filter((entry) => entry.companyId === esp.id).length, 1);
 });
 

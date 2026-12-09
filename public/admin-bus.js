@@ -1066,6 +1066,23 @@
       drawRouteMap(state.routeMap, state.routePath);
     };
 
+    // Re-derive the drawn path from the current stop order so the map
+    // follows reorders and removals in the Stops in Travel Order list.
+    const syncRoutePathFromStops = () => {
+      const ordered = state.routeStopIds.map((id) => stopOf(id)).filter(Boolean);
+      if (ordered.length < 2) return;
+      const path = [];
+      for (const stop of ordered) {
+        const point = [Number(stop.lat), Number(stop.lng)];
+        const last = path[path.length - 1];
+        if (!last || last[0] !== point[0] || last[1] !== point[1]) path.push(point);
+      }
+      if (path.length < 2) return;
+      state.routePath = path;
+      if (pathText) pathText.value = state.routePath.map((point) => `${point[0]},${point[1]}`).join('\n');
+      drawRouteMap(state.routeMap, state.routePath);
+    };
+
     renderOrder();
     if (pathText) pathText.value = state.routePath.map((point) => `${point[0]},${point[1]}`).join('\n');
 
@@ -1085,7 +1102,10 @@
       const select = form.querySelector('[data-route-stop-select]');
       const value = select?.value;
       if (!value) return;
-      if (!state.routeStopIds.includes(value)) state.routeStopIds.push(value);
+      if (!state.routeStopIds.includes(value)) {
+        state.routeStopIds.push(value);
+        syncRoutePathFromStops();
+      }
       renderOrder();
     });
 
@@ -1098,12 +1118,14 @@
         const [entry] = state.routeStopIds.splice(index, 1);
         state.routeStopIds.splice(target, 0, entry);
         renderOrder();
+        syncRoutePathFromStops();
         return;
       }
       const remove = event.target.closest('[data-stop-remove]');
       if (remove) {
         state.routeStopIds.splice(Number(remove.dataset.stopRemove), 1);
         renderOrder();
+        syncRoutePathFromStops();
       }
     });
 

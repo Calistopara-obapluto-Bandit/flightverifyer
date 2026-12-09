@@ -758,6 +758,7 @@ async function loadRoutes() {
         <span>
           <strong>${esc(route.origin)} → ${esc(route.destination)}</strong>
           <small>${esc(route.name)} · ${esc(route.operator)} · ${esc(route.distanceKm)} km · ${esc(formatDuration(route.durationMin))}</small>
+          ${route.stops?.length ? `<small class="route-stops">Stops: ${esc(route.stops.map((stop) => stop.name).join(' → '))}</small>` : ''}
         </span>
         <span class="route-code">${esc(route.code)}</span>
       </button>`).join('');

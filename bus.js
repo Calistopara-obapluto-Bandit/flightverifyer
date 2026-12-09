@@ -600,6 +600,10 @@ const SEED_STOPS = [
   ['Leeds · Dyer Street Coach Station', 'LDS-DYS', 'Dyer Street, Leeds LS2 8PR', 'Leeds', 53.797, -1.539],
   ['Sheffield · Pond Street Interchange', 'SHF-PND', 'Pond Street, Sheffield S1 2BD', 'Sheffield', 53.378, -1.465],
   ['Kyiv, Ukraine', 'KYV-UAH', 'Kyiv, Ukraine', 'Kyiv', 50.4501, 30.5234],
+  ['Chișinău, Moldova', 'CHU', 'Chișinău, Moldova', 'Chișinău', 47.0105, 28.8634],
+  ['Bucharest, Romania', 'BUH', 'Bucharest, Romania', 'Bucharest', 44.4268, 26.1025],
+  ['Sofia, Bulgaria', 'SOF', 'Sofia, Bulgaria', 'Sofia', 42.6977, 23.3219],
+  ['Thessaloniki, Greece', 'THE', 'Thessaloniki, Greece', 'Thessaloniki', 40.6413, 22.904],
   ['Athens, Greece', 'ATH-GRC', 'Athens, Greece', 'Athens', 37.9441, 23.7185]
 ];
 
@@ -626,10 +630,10 @@ const SEED_ROUTES = [
     notes: 'Provisional distance; requires verification.'
   },
   {
-    code: 'ESP-01', name: 'Kyiv – Athens International Express', stopCodes: ['KYV-UAH', 'ATH-GRC'],
-    durationMin: 2520, distanceKm: 1487, companyCode: 'ESP', timezone: 'Europe/Kyiv',
-    path: [[50.4501, 30.5234], [40.0, 25.0], [37.9441, 23.7185]],
-    notes: 'Provisional distance; requires verification.'
+    code: 'ESP-01', name: 'Kyiv – Athens International Express', stopCodes: ['KYV-UAH', 'CHU', 'BUH', 'SOF', 'THE', 'ATH-GRC'],
+    durationMin: 2520, distanceKm: 1594, companyCode: 'ESP', timezone: 'Europe/Kyiv',
+    path: [[50.4501, 30.5234], [48.73, 29.69], [47.0105, 28.8634], [45.72, 27.48], [44.4268, 26.1025], [43.56, 24.71], [42.6977, 23.3219], [41.67, 23.11], [40.6413, 22.904], [39.29, 23.31], [37.9441, 23.7185]],
+    notes: 'Provisional distance and duration; requires verification.'
   }
 ];
 
@@ -1147,7 +1151,8 @@ function createBusService({ pool, dataDirectory }) {
           busCount: new Set(buses.map((bus) => bus.id)).size,
           operatingDays: route.operatingDays,
           timezone: timeZoneFor(route),
-          path: route.path
+          path: route.path,
+          stops: stops.map((stop) => ({ code: stop.code, name: stop.name, lat: stop.lat, lng: stop.lng }))
         };
       });
     return { routes, serverTime: new Date().toISOString(), timezone: 'local' };
