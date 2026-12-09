@@ -2075,12 +2075,34 @@ function createBusService({ pool, dataDirectory }) {
       return { valid: false, reason: 'unpaid' };
     }
     const journey = await findOne('journeys', booking.journeyId);
+    const company = journey ? await findOne('companies', journey.companyId) : null;
+    const bus = journey ? await findOne('buses', journey.busId) : null;
+    const route = journey ? await findOne('routes', journey.routeId) : null;
+    const stops = route ? await store.list('stops') : [];
+    const firstStop = route ? stops.find((stop) => stop.id === (route.stopIds || [])[0]) : null;
     return {
       valid: true,
       reference: booking.reference,
       boardingStatus: booking.boardingStatus,
       paymentStatus: booking.paymentStatus,
-      journey: journey ? { code: journey.code, origin: journey.origin, destination: journey.destination, status: journey.status } : null
+      checkedAt: new Date().toISOString(),
+      passengerName: booking.passengerName || '',
+      seat: booking.seat || '',
+      ticketPrice: Number(booking.ticketPrice) || 0,
+      amountPaid: Number(booking.amountPaid) || 0,
+      currency: booking.currency || 'USD',
+      boardingTerminal: firstStop?.name || journey?.origin || '',
+      journey: journey ? {
+        code: journey.code,
+        origin: journey.origin,
+        destination: journey.destination,
+        status: journey.status,
+        departureAt: journey.departureAt,
+        arrivalAt: journey.arrivalAt,
+        timezone: timeZoneFor(route, journey)
+      } : null,
+      operator: company ? { name: company.name, code: company.code, logo: company.logo || '' } : null,
+      bus: bus ? { registration: bus.registration || '', code: bus.code || '', type: bus.type || '' } : null
     };
   }
 

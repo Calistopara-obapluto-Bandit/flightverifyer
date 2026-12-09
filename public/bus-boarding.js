@@ -124,7 +124,7 @@
       const bus = booking.bus || {};
       const timeZone = journey.timezone || 'UTC';
       const balance = Math.max(0, Number(booking.ticketPrice || 0) - Number(booking.amountPaid || 0));
-      const verifyUrl = `${location.origin}/api/bus/bookings/${encodeURIComponent(booking.reference)}/verify?token=${encodeURIComponent(token)}`;
+      const verifyUrl = `${location.origin}/bus/verify?ref=${encodeURIComponent(booking.reference)}&token=${encodeURIComponent(token)}`;
       const qr = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(verifyUrl)}`;
 
       document.title = `${booking.reference} — boarding pass`;
@@ -246,7 +246,7 @@
                 </div>
                 <div>
                   <h2>Scan to verify this pass.</h2>
-                  <p>The QR code contains only a secure verification link. It does not contain the passenger name, phone, seat or payment details. Staff scan it to confirm the booking and journey.</p>
+                  <p>The QR code opens a secure AiroPack page. Staff scan it to see the passenger, route, seat and payment state for this pass.</p>
                   <p class="mono">Reference ${esc(booking.reference)} · Pass token protected</p>
                 </div>
               </div>

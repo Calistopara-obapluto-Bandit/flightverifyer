@@ -1356,6 +1356,11 @@ app.get(['/bus', '/bus/'], (req, res) => {
   res.sendFile(path.join(publicDirectory, 'bus.html'));
 });
 
+// Staff scan target for bus boarding passes. It reads the QR token and shows the pass details.
+app.get('/bus/verify', (req, res) => {
+  res.sendFile(path.join(publicDirectory, 'bus-verify.html'));
+});
+
 app.get('/bus/:id', (req, res) => {
   res.sendFile(path.join(publicDirectory, 'bus.html'));
 });

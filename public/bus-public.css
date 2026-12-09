@@ -128,6 +128,110 @@
   margin-top: 10px;
 }
 
+/* Staff scan page -------------------------------------------------- */
+
+.bus-verify-main {
+  padding-block: 28px 64px;
+}
+
+.bus-verify-root {
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+.bus-verify-root > .mono {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.bus-scan-result {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 26px 24px 24px;
+  border: 1px solid var(--line-strong);
+  border-top: 2px solid var(--ink);
+  background: var(--paper);
+  box-shadow: 5px 5px 0 rgba(22, 33, 31, 0.12);
+}
+
+.bus-scan-result .dossier-masthead {
+  padding-block: 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.bus-scan-result .meta-strip {
+  margin-bottom: 0;
+}
+
+.bus-scan-result .block {
+  padding-block: 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.bus-scan-result .dossier-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 14px;
+}
+
+.bus-scan-result--invalid {
+  display: grid;
+  gap: 10px;
+  border-left: 4px solid var(--signal);
+}
+
+.bus-scan-result--invalid .result-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.bus-scan-result--invalid h1 {
+  font-family: var(--serif);
+  font-size: clamp(30px, 4.4vw, 46px);
+  font-weight: 400;
+  line-height: 1.02;
+  letter-spacing: -0.02em;
+}
+
+.bus-scan-result--invalid .bus-scan-reason {
+  max-width: 62ch;
+  font-size: 14.5px;
+  color: var(--ink-soft);
+}
+
+.bus-scan-result--invalid .mono {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.bus-scan-result--invalid .result-privacy {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+
+.bus-scan-result .bus-route-card .endpoint-code {
+  font-family: var(--mono);
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
 .bus-verify {
   display: grid;
   grid-template-columns: 156px minmax(0, 1fr);
