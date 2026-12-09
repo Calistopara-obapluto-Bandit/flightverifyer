@@ -93,7 +93,7 @@
     if (booking.boardingStatus === 'boarded') {
       return '<span class="status-pill"><span class="pulse" aria-hidden="true"></span>Boarded</span>';
     }
-    return '<span class="status-pill"><span class="pulse" aria-hidden="true"></span>Paid · ready to board</span>';
+    return '<span class="status-pill"><span class="pulse" aria-hidden="true"></span>Paid · valid</span>';
   }
 
   function errorMarkup(message) {
