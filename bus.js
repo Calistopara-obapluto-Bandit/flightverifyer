@@ -2400,6 +2400,16 @@ function installBusRoutes(app, service, { requireAdmin, asyncRoute, jsonLimit = 
 
   app.get('/api/bus/bookings/:ref/verify', bookingLimiter, requireBusReady, noStore, asyncRoute(async (req, res) => {
     const token = String(req.query?.token || '');
+    // Passes printed before the scan page existed point at this API path.
+    // Only a client that asks for JSON gets JSON. Browsers, camera apps and
+    // scanner apps go to the readable page instead.
+    if (!String(req.headers.accept || '').includes('application/json')) {
+      const query = new URLSearchParams({ ref: String(req.params.ref || '') });
+      if (token) query.set('token', token);
+      // A relative Location works behind proxies such as Render.
+      res.setHeader('Location', `/bus/verify?${query.toString()}`);
+      return res.status(302).end();
+    }
     res.json(await service.verifyBooking(String(req.params.ref), token));
   }));
 
