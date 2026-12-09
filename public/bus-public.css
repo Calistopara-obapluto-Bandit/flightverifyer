@@ -410,7 +410,7 @@
 
 @page {
   size: A4;
-  margin: 8mm;
+  margin: 7mm;
 }
 
 @media print {
@@ -480,6 +480,7 @@
   }
 
   .bus-pass .meta-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     border-color: #000;
   }
 
@@ -723,4 +724,16 @@
     padding-top: 4px;
   }
 
+}
+
+.bus-public-toolbar .mono {
+  flex: 1 1 200px;
+  min-width: 0;
+  text-align: right;
+}
+
+@media (max-width: 620px) {
+  .bus-public-toolbar .mono {
+    text-align: left;
+  }
 }
